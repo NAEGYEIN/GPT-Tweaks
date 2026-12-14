@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ChatGPT Tweaks</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div>
+        <h1>ChatGPT Tweaks</h1>
+        <p id="version" class="muted">확장 설정</p>
+      </div>
+      <span id="surface" class="badge">확인 중</span>
+    </header>
+
+    <section id="notice" class="notice hidden" role="status"></section>
+
+    <section class="card">
+      <h2>화면 · 링크</h2>
+      <label class="toggle-row">
+        <span><b>대화 폭 확장</b><small>창 크기에 맞춰 넓게 표시</small></span>
+        <input id="wideChat" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span><b>화면 최적화</b><small>화면 밖 과거 메시지 렌더링 유예</small></span>
+        <input id="screenOptimization" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span><b>새 채팅 링크</b><small>휠 클릭·Ctrl+클릭으로 새 탭</small></span>
+        <input id="newChatLink" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span><b>메뉴 링크</b><small>사이드바·탐색 메뉴 새 탭</small></span>
+        <input id="menuLinks" type="checkbox">
+      </label>
+
+    </section>
+
+    <section class="card">
+      <h2>입력 단축키</h2>
+      <p class="muted compact">버튼을 누르고 원하는 키 조합을 입력하세요.</p>
+      <div class="shortcut-row">
+        <span><b>전송</b><small>메시지를 전송합니다.</small></span>
+        <button id="sendShortcut" class="shortcut-button" type="button">Ctrl+Enter</button>
+      </div>
+      <div class="shortcut-row">
+        <span><b>줄바꿈</b><small>전송하지 않고 새 줄을 넣습니다.</small></span>
+        <button id="newlineShortcut" class="shortcut-button" type="button">Enter</button>
+      </div>
+      <p class="muted compact">Esc 취소 · Backspace/Delete 해제<br>문자 단독 키는 사용할 수 없습니다.</p>
+    </section>
+
+    <section class="card">
+      <h2>첨부</h2>
+      <p class="muted compact">Z: 이미지 자동 분류·ZIP (최대 500MB)</p>
+      <div class="field">
+        <label for="pasteTextThreshold">긴 텍스트 자동 첨부</label>
+        <select id="pasteTextThreshold">
+          <option value="1000">1,000자 · 기본값</option>
+          <option value="2500">2,500자</option>
+          <option value="5000">5,000자</option>
+        </select>
+      </div>
+      <p class="muted compact">기준 이상 붙여넣기 → TXT 파일 첨부</p>
+    </section>
+
+    <section class="card">
+      <h2>유지보수</h2>
+      <div class="actions">
+        <button id="reloadPage" class="primary">모든 ChatGPT 탭 새로고침</button>
+      </div>
+      <p class="muted compact">작성 중인 내용은 사라질 수 있습니다.</p>
+      <details class="advanced">
+        <summary>설정 백업</summary>
+        <div class="tool-grid">
+          <button id="exportSettings" class="secondary">설정 내보내기</button>
+          <button id="importSettings" class="secondary">설정 가져오기</button>
+        </div>
+        <input id="importSettingsFile" type="file" accept="application/json,.json" hidden>
+      </details>
+    </section>
+
+    <details class="card diagnostic-card">
+      <summary>진단</summary>
+      <p class="muted compact">현재 탭의 확장 연결과 기능 상태를 확인합니다. 대화 내용이나 URL은 수집하지 않습니다.</p>
+      <div class="actions">
+        <button id="runDiagnostic" type="button" class="secondary">진단 실행</button>
+      </div>
+      <pre id="diagnosticResult" class="diagnostic-result hidden" role="status" aria-live="polite"></pre>
+    </details>
+
+    <footer>
+      <span>Chat 모드에서 활성 · Work 모드 비개입</span>
+      <button id="reset" class="text-button">설정 초기화</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

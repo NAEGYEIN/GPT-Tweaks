@@ -1,0 +1,73 @@
+<!doctype html>
+<html data-result="pending" data-cgpui-surface="chat" data-cgpui-surface-serial="1">
+<head><meta charset="utf-8"><title>attachment target safety</title></head>
+<body>
+<div id="thread-bottom-container"></div>
+<script>
+(function(){
+  const root=document.documentElement;
+  root.dataset.cgpuiAttachmentSettings=JSON.stringify({zipAutoMode:true,pasteTextThreshold:2500});
+  let attachCount=0;
+
+  function mountComposer(){
+    const host=document.getElementById("thread-bottom-container");
+    host.innerHTML='<form data-chatgpt-composer>'
+      +'<div id="prompt-textarea" contenteditable="true" role="textbox">Type here</div>'
+      +'<input id="upload-images" type="file" accept="image/png,image/jpeg" multiple>'
+      +'<input id="upload-files" type="file" multiple>'
+      +'</form>';
+    const imageInput=document.getElementById("upload-images");
+    imageInput.addEventListener("change",()=>{ attachCount += imageInput.files.length; });
+    document.getElementById("upload-files").addEventListener("change",()=>{ root.dataset.result="fail-general-input-used"; });
+  }
+
+  function ordinaryPng(name){
+    const bytes=new Uint8Array(256);
+    bytes.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a],0);
+    bytes.set([0,0,0,13,0x49,0x48,0x44,0x52],8);
+    const w=640,h=480;
+    bytes[16]=(w>>>24)&255;bytes[17]=(w>>>16)&255;bytes[18]=(w>>>8)&255;bytes[19]=w&255;
+    bytes[20]=(h>>>24)&255;bytes[21]=(h>>>16)&255;bytes[22]=(h>>>8)&255;bytes[23]=h&255;
+    return new File([bytes],name,{type:"image/png",lastModified:1});
+  }
+
+  function paste(file){
+    const dt=new DataTransfer();dt.items.add(file);
+    const event=new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true,composed:true});
+    document.getElementById("prompt-textarea").dispatchEvent(event);
+    return event;
+  }
+
+  mountComposer();
+
+  window.addEventListener("load",()=>setTimeout(()=>{
+    const first=paste(ordinaryPng("stale-composer.png"));
+    if(!first.defaultPrevented){root.dataset.result="fail-not-captured";return;}
+
+    // First prove that an A->B->A change invalidates work even if the editor
+    // survives. Then queue another task and replace that composer.
+    history.pushState({}, "", "/c/b");
+    history.pushState({}, "", "/c/a");
+    setTimeout(() => {
+      if (attachCount !== 0) {root.dataset.result="fail-aba-delivered";return;}
+      const replaced = paste(ordinaryPng("replaced-composer.png"));
+      if (!replaced.defaultPrevented) {root.dataset.result="fail-replaced-not-captured";return;}
+      mountComposer();
+    }, 150);
+
+    setTimeout(()=>{
+      if(root.dataset.result.startsWith("fail-"))return;
+      if(attachCount!==0){root.dataset.result="fail-stale-delivered";return;}
+      const valid=paste(ordinaryPng("fresh-composer.png"));
+      if(!valid.defaultPrevented){root.dataset.result="fail-fresh-not-captured";return;}
+    },500);
+
+    setTimeout(()=>{
+      if(root.dataset.result.startsWith("fail-"))return;
+      if(attachCount!==1){root.dataset.result="fail-fresh-count-"+attachCount;return;}
+      root.dataset.result="pass";
+    },1400);
+  },250));
+})();
+</script>
+</body></html>

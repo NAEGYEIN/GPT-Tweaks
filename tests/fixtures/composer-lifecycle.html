@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>composer lifecycle fixture</title>
+<style>
+  body{font:15px sans-serif;margin:16px}
+  main{min-height:220px}
+  form{width:900px;min-height:150px}
+  .toolbar{display:flex;align-items:center;gap:4px;height:40px}
+  [data-composer-markdown]{display:block;width:700px;height:64px;border:1px solid #ddd}
+</style>
+<script>
+  localStorage.setItem("cgpui.settings.v1", JSON.stringify({
+    screenOptimization:false,
+    zipAutoMode:true,
+    pasteTextThreshold:2500,
+    sendShortcut:"Ctrl+Enter",
+    newlineShortcut:"Enter",
+    newChatLink:true,
+    menuLinks:true,
+    wideChat:true,
+    chatMaxWidth:1400
+  }));
+
+  const NativeMutationObserver=window.MutationObserver;
+  window.__observerStats={active:0,created:0,maxActive:0};
+  window.MutationObserver=class CountingMutationObserver{
+    constructor(callback){
+      this.inner=new NativeMutationObserver(callback);
+      this.active=false;
+      window.__observerStats.created++;
+    }
+    observe(target,options){
+      if(!this.active){
+        this.active=true;
+        window.__observerStats.active++;
+        window.__observerStats.maxActive=Math.max(window.__observerStats.maxActive,window.__observerStats.active);
+      }
+      return this.inner.observe(target,options);
+    }
+    disconnect(){
+      if(this.active){
+        this.active=false;
+        window.__observerStats.active--;
+      }
+      return this.inner.disconnect();
+    }
+    takeRecords(){ return this.inner.takeRecords(); }
+  };
+
+  window.__composerGeneration=0;
+  function makeComposer(){
+    const root=document.createElement("section");
+    root.id="thread-bottom-container";
+    root.dataset.generation=String(++window.__composerGeneration);
+    if (/^\/g\/g-p-[^/]+(?:\/project)?\/?$/.test(location.pathname)) {
+      root.id="project-composer-shell";
+      if(new URLSearchParams(location.search).get("native-project")==="1"){
+        // Redacted 2026-11-26 real project structure: form owns uploads outside
+        // the footer. Native add-context has no legacy composer-plus test id.
+        root.innerHTML='<form data-chatgpt-composer data-composer-placement="home">'
+          +'<input type="file" accept="image/*"><input type="file" accept="image/*,video/*" multiple>'
+          +'<input type="file" accept="image/*" multiple><input id="fixture-general-upload" type="file" multiple>'
+          +'<div><div><div><div><div><div><fieldset><div><div data-composer-body>'
+          +'<div data-composer-footer-responsive>'
+          +'<div data-composer-leading-controls class="toolbar"><div><button type="button" aria-label="파일 등 추가" data-composer-navigation-target="add-context">+</button></div></div>'
+          +'<div><div><div data-composer-input><div data-rich-text-layout="single-line"><div class="ProseMirror" data-composer-markdown role="textbox" contenteditable="true"></div></div></div></div></div>'
+          +'<div data-composer-trailing-controls><div><div><div><div data-composer-model-picker><span><button type="button" id="radix-native-fixture" aria-label="ChatGPT 모델 선택" data-composer-navigation-target="reasoning" data-selected-reasoning-effort="high" aria-haspopup="menu">High</button></span></div></div></div></div>'
+          +'<button type="button" id="composer-submit-button">Send (fixture only)</button></div>'
+          +'</div></div></div></fieldset></div></div></div></div></div></div></form>';
+        return root;
+      }
+      // A distinct project landing: no form, editor wrapper is not the toolbar,
+      // unrelated source textarea is outside the shell.
+      root.innerHTML='<div data-testid="composer-editor"><div class="ProseMirror" data-composer-markdown role="textbox" contenteditable="true"></div></div>'
+        +'<div class="toolbar"><button type="button" data-testid="composer-plus-btn" aria-label="Add files and more">+</button>'
+        +'<button id="radix-project-trigger" data-composer-navigation-target="reasoning" data-selected-reasoning-effort="high" aria-haspopup="menu" aria-expanded="false">High</button></div>'
+        +'<input type="file" multiple><button id="composer-submit-button" type="button">Send</button>';
+      return root;
+    }
+    root.innerHTML='<form data-type="unified-composer">'
+      +'<div class="toolbar"><button type="button" data-testid="composer-plus-btn" aria-label="Add files and more">+</button></div>'
+      +'<div class="ProseMirror" data-composer-markdown role="textbox" contenteditable="true" aria-label="Ask anything"></div>'
+      +'</form>';
+    return root;
+  }
+  function replaceComposer(){
+    const fresh=makeComposer();
+    const old=document.getElementById("thread-bottom-container")||document.getElementById("project-composer-shell");
+    if(old) old.replaceWith(fresh);
+    else document.getElementById("app-main").appendChild(fresh);
+    return fresh.dataset.generation;
+  }
+  window.replaceSameRoute=()=>replaceComposer();
+  window.routeAndReplace=(url)=>{
+    history.pushState({}, "", url);
+    return replaceComposer();
+  };
+  window.mountComposer=()=>replaceComposer();
+</script>
+</head>
+<body>
+<main id="app-main"></main>
+<script>
+  if(new URLSearchParams(location.search).get("delayed")!=="1") mountComposer();
+  else setTimeout(mountComposer,300);
+</script>
+<script src="/tweaks.js"></script>
+</body>
+</html>

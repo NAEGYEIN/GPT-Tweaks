@@ -1,0 +1,151 @@
+:root {
+  color-scheme: light dark;
+  --bg: #111214;
+  --panel: #1b1d20;
+  --panel-2: #22252a;
+  --text: #f5f6f7;
+  --muted: #a8adb5;
+  --line: #33373d;
+  --accent: #10a37f;
+  --danger: #d55b5b;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  width: 340px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+button, select, input { font: inherit; }
+.app { padding: 12px; }
+.header, .toggle-row, .feature, .actions, footer {
+  display: flex;
+  align-items: center;
+}
+.header { justify-content: space-between; margin-bottom: 8px; }
+h1 { margin: 0; font-size: 17px; letter-spacing: -.2px; }
+h2 { margin: 0 0 8px; font-size: 14px; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.compact { margin-top: 7px; font-size: 12px; }
+.card {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.toggle-row {
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.toggle-row:first-of-type { border-top: 0; padding-top: 0; }
+.toggle-row span { display: grid; gap: 1px; min-width: 0; }
+.toggle-row small { color: var(--muted); font-size: 11px; }
+.toggle-row input { flex: 0 0 18px; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.field { margin-top: 10px; }
+.field label { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+select, button {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  background: var(--panel-2);
+}
+select { width: 100%; padding: 6px 8px; }
+select option[hidden] { display: none; }
+button { padding: 6px 9px; cursor: pointer; }
+button:hover { filter: brightness(1.1); }
+.primary { background: var(--accent); color: white; border-color: transparent; font-weight: 700; }
+.secondary { margin-top: 8px; }
+.actions { gap: 8px; margin-top: 11px; }
+.actions button { flex: 1; margin-top: 0; }
+.badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.badge.on { color: #7ce6c9; border-color: #2d6e5c; }
+.feature { justify-content: space-between; gap: 12px; }
+.feature h2 { margin-bottom: 3px; }
+.feature p { color: var(--muted); font-size: 12px; max-width: 285px; }
+.notice {
+  margin: 8px 0;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #3a2d17;
+  color: #ffd692;
+}
+.hidden { display: none; }
+footer { justify-content: space-between; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 11px; }
+.text-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-decoration: underline;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.shortcut-row:first-of-type { margin-top: 8px; }
+.shortcut-row span { display: grid; gap: 2px; }
+.shortcut-row small { color: var(--muted); font-size: 11px; }
+.shortcut-button {
+  min-width: 104px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.shortcut-button.capturing {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.advanced {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.advanced summary, .diagnostic-card > summary {
+  cursor: pointer;
+  color: var(--text);
+  user-select: none;
+  font-weight: 600;
+  font-size: 14px;
+}
+.tool-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tool-grid .secondary { margin-top: 0; }
+
+.notice[data-kind="ok"] { background: #16382e; color: #a7f3d0; }
+button:disabled { opacity: .55; cursor: default; }
+button:disabled:hover { filter: none; }
+button:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.diagnostic-result {
+  margin: 10px 0 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: 12px/1.6 system-ui, sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

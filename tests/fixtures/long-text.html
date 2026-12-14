@@ -1,0 +1,185 @@
+<!doctype html>
+<html data-result="pending" data-cgpui-surface="chat" data-cgpui-surface-serial="1">
+<head><meta charset="utf-8"><title>long text delivery</title></head>
+<body>
+<div id="existing">
+  <div data-existing="md">existing.md</div>
+  <div data-existing="txt">existing.txt</div>
+  <div data-existing="image">existing.png</div>
+  <div data-existing="zip">existing.zip</div>
+</div>
+<div id="thread-bottom-container">
+  <form data-chatgpt-composer>
+    <div id="prompt-textarea" contenteditable="true" role="textbox">Type here</div>
+    <input id="upload-files" type="file" multiple>
+    <input id="upload-images" type="file" accept="image/png,image/jpeg" multiple>
+  </form>
+</div>
+<script>
+(function(){
+  const root=document.documentElement;
+  const received=[];
+  const nativeTexts=[];
+  const encoder=new TextEncoder();
+
+  function setSettings(threshold){
+    document.documentElement.dataset.cgpuiAttachmentSettings=JSON.stringify({zipAutoMode:true,pasteTextThreshold:threshold});
+  }
+  function makeText(label,count){
+    const prefix=label+"\n한글🙂 줄바꿈\n";
+    const left=count-Array.from(prefix).length;
+    if(left<0) throw Error("count-too-small");
+    return prefix+"가".repeat(left);
+  }
+  function fail(message){root.dataset.result="fail-"+message;throw new Error(message);}
+  function install(form){
+    const editor=form.querySelector("#prompt-textarea");
+    editor.addEventListener("paste",event=>{
+      if(!event.defaultPrevented) nativeTexts.push(String(event.clipboardData?.getData("text/plain")||""));
+    });
+    form.querySelector("#upload-files").addEventListener("change",event=>{
+      // Simulate a consumer that reads input.files asynchronously. If the
+      // extension replaces the selection too quickly, this observes the wrong file.
+      setTimeout(async()=>{
+        try{
+          const files=Array.from(event.target.files||[]);
+          for(const file of files){
+            received.push({
+              name:file.name,
+              type:file.type,
+              text:await file.text(),
+              size:file.size
+            });
+          }
+        }catch(error){root.dataset.result="fail-late-read-"+error.message;}
+      },15);
+    });
+  }
+  function editor(){return document.querySelector("#prompt-textarea");}
+  function dispatchText(text){
+    const dt=new DataTransfer();dt.setData("text/plain",text);
+    const event=new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true,composed:true});
+    editor().dispatchEvent(event);
+    return event;
+  }
+  function waitFor(predicate,timeout=6000){
+    const start=Date.now();
+    return new Promise((resolve,reject)=>{
+      (function tick(){
+        if(predicate())return resolve();
+        if(Date.now()-start>timeout)return reject(new Error("timeout"));
+        setTimeout(tick,20);
+      })();
+    });
+  }
+  function assertReceived(item,text,label){
+    if(!item) fail(label+"-missing");
+    if(item.text!==text) fail(label+"-content");
+    if(item.size!==encoder.encode(text).length) fail(label+"-utf8-size");
+    if(!/\.txt$/.test(item.name)) fail(label+"-name");
+  }
+
+  install(document.querySelector("form"));
+  window.addEventListener("load",()=>setTimeout(async()=>{
+    try{
+      setSettings(2500);
+
+      const t2499=makeText("T2499",2499);
+      if(dispatchText(t2499).defaultPrevented) fail("2499-intercepted");
+
+      const t2500=makeText("T2500",2500);
+      const t2501=makeText("T2501",2501);
+      if(!dispatchText(t2500).defaultPrevented||!dispatchText(t2501).defaultPrevented) fail("threshold-not-intercepted");
+      await waitFor(()=>received.length>=2);
+      assertReceived(received[0],t2500,"2500");
+      assertReceived(received[1],t2501,"2501");
+
+      const beforeABC=received.length;
+      const A=makeText("A",3200),B=makeText("B",3300),C=makeText("C",3400);
+      if(!dispatchText(A).defaultPrevented||!dispatchText(B).defaultPrevented||!dispatchText(C).defaultPrevented) fail("abc-not-intercepted");
+      await waitFor(()=>received.length>=beforeABC+3);
+      const abc=received.slice(beforeABC,beforeABC+3);
+      [A,B,C].forEach((text,index)=>assertReceived(abc[index],text,"abc-"+index));
+      if(new Set(abc.map(x=>x.name)).size!==3) fail("abc-name-collision");
+      if(new Set(abc.map(x=>x.name.slice(0,25))).size!==1) fail("abc-not-same-second");
+
+      await new Promise(r=>setTimeout(r,1100));
+      const beforeD=received.length,D=makeText("D",3500);
+      dispatchText(D);await waitFor(()=>received.length>=beforeD+1);
+      assertReceived(received[beforeD],D,"different-second");
+      if(received[beforeD].name.slice(0,25)===abc[0].name.slice(0,25)) fail("different-second-prefix");
+
+      const beforeLSL=received.length;
+      const E=makeText("E",3600),short="짧은 글\n그대로 입력",F=makeText("F",3700);
+      if(!dispatchText(E).defaultPrevented) fail("lsl-first-long");
+      if(dispatchText(short).defaultPrevented) fail("lsl-short-intercepted");
+      if(!dispatchText(F).defaultPrevented) fail("lsl-second-long");
+      await waitFor(()=>received.length>=beforeLSL+2);
+      assertReceived(received[beforeLSL],E,"lsl-e");
+      assertReceived(received[beforeLSL+1],F,"lsl-f");
+      if(!nativeTexts.includes(short)) fail("lsl-short-native");
+
+      // Removed OFF/2000/3000 values fall back to the 1000 default.
+      for (const removed of [0, 2000, 3000]) {
+        setSettings(removed);
+        const before=received.length;
+        const below=makeText("REMOVED-BELOW",999),exact=makeText("REMOVED-EXACT",1000);
+        if(dispatchText(below).defaultPrevented) fail("removed-below-"+removed);
+        if(!nativeTexts.includes(below)) fail("removed-native-"+removed);
+        if(!dispatchText(exact).defaultPrevented) fail("removed-exact-"+removed);
+        await waitFor(()=>received.length>=before+1);
+        assertReceived(received[before],exact,"removed-"+removed);
+      }
+
+      for (const threshold of [1000, 2500, 5000]) {
+        setSettings(threshold);
+        const before=received.length;
+        const short=makeText("BELOW",threshold-1);
+        const exact=makeText("EXACT",threshold);
+        const above=makeText("ABOVE",threshold+1);
+        if(dispatchText(short).defaultPrevented) fail("below-"+threshold);
+        if(!dispatchText(exact).defaultPrevented||!dispatchText(above).defaultPrevented) fail("boundary-"+threshold);
+        await waitFor(()=>received.length>=before+2);
+        assertReceived(received[before],exact,"exact-"+threshold);
+        assertReceived(received[before+1],above,"above-"+threshold);
+      }
+      setSettings(2500);
+      const beforeRoute=received.length,routeText=makeText("ROUTE",3900);
+      if(!dispatchText(routeText).defaultPrevented) fail("route-not-intercepted");
+      history.pushState({},"","/c/b");
+      await new Promise(r=>setTimeout(r,250));
+      if(received.length!==beforeRoute) fail("route-task-delivered");
+      history.pushState({},"","/c/a");
+
+      const beforeFreshRoute=received.length,freshRoute=makeText("FRESHROUTE",3950);
+      if(!dispatchText(freshRoute).defaultPrevented) fail("fresh-route-not-intercepted");
+      await waitFor(()=>received.length>=beforeFreshRoute+1);
+      assertReceived(received[beforeFreshRoute],freshRoute,"fresh-route");
+
+      const beforeReplace=received.length,replaced=makeText("REPLACED",4000);
+      if(!dispatchText(replaced).defaultPrevented) fail("replace-not-intercepted");
+      const old=document.querySelector("form");
+      const fresh=document.createElement("form");
+      fresh.setAttribute("data-chatgpt-composer","");
+      fresh.innerHTML='<div id="prompt-textarea" contenteditable="true" role="textbox">New composer</div><input id="upload-files" type="file" multiple><input id="upload-images" type="file" accept="image/png,image/jpeg" multiple>';
+      old.replaceWith(fresh);install(fresh);
+      await new Promise(r=>setTimeout(r,250));
+      if(received.length!==beforeReplace) fail("stale-composer-delivered");
+
+      const freshComposer=makeText("FRESHCOMPOSER",4050);
+      if(!dispatchText(freshComposer).defaultPrevented) fail("fresh-composer-not-intercepted");
+      await waitFor(()=>received.length>=beforeReplace+1);
+      assertReceived(received[beforeReplace],freshComposer,"fresh-composer");
+
+      for(const key of ["md","txt","image","zip"]){
+        if(!document.querySelector('[data-existing="'+key+'"]')) fail("existing-"+key+"-removed");
+      }
+      if(document.getElementById("pct-zip-poc-recovery")) fail("recovery-ui-returned");
+      root.dataset.result="pass";
+    }catch(error){
+      if(!String(root.dataset.result||"").startsWith("fail-")) root.dataset.result="fail-"+error.message;
+    }
+  },300));
+})();
+</script>
+</body></html>

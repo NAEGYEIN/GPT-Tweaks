@@ -1,0 +1,227 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>manual model picker fixture</title>
+<style>
+body{font:15px sans-serif;margin:16px}
+[role="group"][aria-label="Composer mode"]{display:flex;gap:6px}
+form{width:900px;min-height:120px}
+.toolbar{display:flex;align-items:center;gap:4px;height:40px}
+#prompt-textarea{display:block;width:700px;height:64px}
+[data-radix-menu-content]{position:absolute;left:20px;top:120px;width:360px;background:white;border:1px solid #aaa;padding:8px;z-index:20}
+[data-model-picker-view-toggle],[role="menuitemradio"]{display:block;width:300px;height:34px;margin:3px}
+[data-reasoning-slider]{display:block;width:300px;height:34px;margin:3px;border:1px solid #ccc}
+</style>
+<script>
+localStorage.setItem("cgpui.settings.v1",JSON.stringify({
+  screenOptimization:false,zipAutoMode:true,pasteTextThreshold:2500,
+  sendShortcut:"Ctrl+Enter",newlineShortcut:"Enter",newChatLink:true,menuLinks:true,wideChat:true,chatMaxWidth:1400
+}));
+window.modelPickerFailureMode=null;
+window.modelPickerState={
+  triggerClicks:0,
+  modelClicks:{"GPT-5.6":0,"GPT-6.2":0},
+  effortKeys:[],
+  escapeCount:0,
+  selectedModel:"GPT-5.6",
+  effortValue:2,
+  effortToken:"high"
+};
+</script>
+</head>
+<body>
+<div role="group" aria-label="Composer mode">
+  <button id="chat-mode" type="button" aria-pressed="true">Chat</button>
+  <button id="work-mode" type="button" aria-pressed="false">Work</button>
+</div>
+
+<div data-composer-model-picker>
+<button id="radix-model-trigger"
+  type="button"
+  data-composer-navigation-target="reasoning"
+  data-selected-reasoning-effort="high"
+  aria-label="ChatGPT 모델 선택"
+  aria-haspopup="menu"
+  aria-expanded="false"><span data-model-selection-label="gpt-5-6-thinking">5.6</span> High</button>
+</div>
+
+<form data-chatgpt-composer>
+  <div class="toolbar"><button type="button" data-testid="composer-plus-btn" aria-label="Add files and more">+</button></div>
+  <textarea id="prompt-textarea"></textarea>
+</form>
+
+<script>
+(function(){
+  const trigger=document.getElementById("radix-model-trigger");
+  const state=window.modelPickerState;
+  let menu=null;
+
+  function effortToken(value){
+    return ["none","medium","high","extra-high"][value] || "unknown";
+  }
+
+  function updateTrigger(){
+    state.effortToken=effortToken(state.effortValue);
+    trigger.setAttribute("data-selected-reasoning-effort",state.effortToken);
+    const effort=["Instant","Medium","High","Extra High"][state.effortValue] || "Unknown";
+    if(window.modelPickerFailureMode==="unmounted-selected-row" ||
+       window.modelPickerFailureMode==="close-after-model-select"){
+      const short=state.selectedModel==="GPT-5.6"?"5.6":"6.2";
+      const token=state.selectedModel==="GPT-5.6"?"gpt-5-6-thinking":"gpt-6-2-thinking";
+      trigger.innerHTML='<span data-model-selection-label="'+token+'">'+short+'</span> '+effort;
+    }else if(window.modelPickerFailureMode==="conflicting-model-evidence"){
+      const other=state.selectedModel==="GPT-5.6"?"6.2":"5.6";
+      trigger.textContent=other+" "+effort;
+    }else if(window.modelPickerFailureMode==="variant-trigger-label"){
+      trigger.textContent=(state.selectedModel==="GPT-5.6"?"GPT-5.6 Pro":"GPT-6.2 Pro")+" "+effort;
+    }else{
+      // Older observed picker shape exposed only the effort in this trigger.
+      trigger.textContent=effort;
+    }
+  }
+
+  function closeMenu(){
+    const wasOpen=!!menu;
+    menu?.remove();
+    menu=null;
+    trigger.setAttribute("aria-expanded","false");
+    // Native picker close can return focus to the trigger.
+    if(wasOpen)trigger.focus();
+  }
+
+  function syncRows(view){
+    for(const row of view.querySelectorAll('[role="menuitemradio"]')){
+      const label=row.querySelector("span")?.textContent||"";
+      // Real DOM marks the selected row with data-model-selected, not aria-checked.
+      row.setAttribute("data-model-selected",String(label===state.selectedModel));
+    }
+  }
+
+  function renderMenu(){
+    closeMenu();
+    menu=document.createElement("div");
+    menu.setAttribute("data-radix-menu-content","");
+    menu.setAttribute("data-state","open");
+    menu.setAttribute("role","menu");
+    menu.setAttribute("aria-labelledby",trigger.id);
+
+    const content=document.createElement("div");
+    content.setAttribute("data-testid","composer-intelligence-picker-content");
+
+    const view=document.createElement("div");
+    view.setAttribute("data-model-picker-view","simple");
+
+    const toggle=document.createElement("button");
+    toggle.type="button";
+    toggle.setAttribute("data-model-picker-view-toggle","true");
+    toggle.textContent="Advanced";
+    toggle.addEventListener("click",()=>{
+      view.setAttribute("data-model-picker-view","advanced");
+      const revealRows=()=>{
+        if(!view.isConnected)return;
+        rowsHost.setAttribute("data-active","true");
+        rowsHost.removeAttribute("inert");
+      };
+      if(window.modelPickerFailureMode==="delayed-rows")setTimeout(revealRows,300);else revealRows();
+      sliderHost.setAttribute("data-active","false");
+      sliderHost.setAttribute("inert","");
+    });
+
+    const rowsHost=document.createElement("div");
+    rowsHost.setAttribute("data-active","false");
+    rowsHost.setAttribute("inert","");
+    const modelLabels=window.modelPickerFailureMode==="missing-target" ? ["GPT-5.6"] :
+      window.modelPickerFailureMode==="ambiguous-target" ? ["GPT-5.6","GPT-6.2","GPT-6.2"] :
+      ["GPT-5.6","GPT-6.2"];
+    for(const label of modelLabels){
+      const row=document.createElement("button");
+      row.type="button";
+      row.setAttribute("role","menuitemradio");
+      // Real rows: title span plus, for GPT-5.6, an extra subtitle span.
+      row.innerHTML='<div><span>'+label+'</span>'+(label==="GPT-5.6"?'<span>12월 23일부로 제공 종료</span>':'')+'</div>';
+      row.addEventListener("click",()=>{
+        state.modelClicks[label]++;
+        if(window.modelPickerFailureMode==="close-without-model-select"){
+          closeMenu();
+          return;
+        }
+        state.selectedModel=label;
+        state.effortValue=window.modelPickerFailureMode==="start-extra-high"?3:1;
+        updateTrigger();
+        syncRows(view);
+        if(window.modelPickerFailureMode==="close-after-model-select"){
+          closeMenu();
+          return;
+        }
+        // Current real failure: after choosing GPT-5.6 the picker can return to
+        // Simple with the Advanced model rows unmounted, while the trigger already
+        // shows "5.6 High". Verification must use that exact trigger model label.
+        if(window.modelPickerFailureMode==="unmounted-selected-row" ||
+           window.modelPickerFailureMode==="variant-trigger-label") rowsHost.replaceChildren();
+        view.setAttribute("data-model-picker-view","simple");
+        rowsHost.setAttribute("data-active","false");
+        rowsHost.setAttribute("inert","");
+        sliderHost.setAttribute("data-active","true");
+        sliderHost.removeAttribute("inert");
+        slider.setAttribute("aria-valuenow",String(state.effortValue));
+      });
+      rowsHost.appendChild(row);
+    }
+
+    const sliderHost=document.createElement("div");
+    if(window.modelPickerFailureMode!=="missing-slider") sliderHost.setAttribute("data-reasoning-slider","true");
+    sliderHost.setAttribute("data-active","true");
+    sliderHost.tabIndex=0;
+    const slider=document.createElement("span");
+    slider.setAttribute("role","slider");
+    slider.setAttribute("aria-valuemin","0");
+    slider.setAttribute("aria-valuemax",window.modelPickerFailureMode==="start-extra-high"?"3":"2");
+    slider.setAttribute("aria-valuenow",String(state.effortValue));
+    sliderHost.appendChild(slider);
+    sliderHost.addEventListener("keydown",event=>{
+      if(event.key!=="ArrowRight"&&event.key!=="ArrowLeft")return;
+      state.effortKeys.push(event.key);
+      if(window.modelPickerFailureMode==="stuck-effort") return;
+      const delta=event.key==="ArrowRight"?1:-1;
+      state.effortValue=Math.max(0,Math.min(Number(slider.getAttribute("aria-valuemax")),state.effortValue+delta));
+      slider.setAttribute("aria-valuenow",String(state.effortValue));
+      updateTrigger();
+    });
+
+    view.append(toggle,rowsHost,sliderHost);
+    if(window.modelPickerFailureMode!=="missing-picker") content.appendChild(view);
+    menu.appendChild(content);
+    document.body.appendChild(menu);
+    syncRows(view);
+    trigger.setAttribute("aria-expanded","true");
+    // Native picker opens with focus inside the menu.
+    toggle.focus();
+  }
+
+  trigger.addEventListener("click",()=>{
+    state.triggerClicks++;
+    if(menu)closeMenu();else renderMenu();
+  });
+
+  document.addEventListener("keydown",event=>{
+    if(event.key!=="Escape")return;
+    state.escapeCount++;
+    closeMenu();
+  });
+
+  document.getElementById("chat-mode").addEventListener("click",()=>{
+    document.getElementById("chat-mode").setAttribute("aria-pressed","true");
+    document.getElementById("work-mode").setAttribute("aria-pressed","false");
+  });
+  document.getElementById("work-mode").addEventListener("click",()=>{
+    document.getElementById("chat-mode").setAttribute("aria-pressed","false");
+    document.getElementById("work-mode").setAttribute("aria-pressed","true");
+  });
+
+  updateTrigger();
+})();
+</script>
+<script src="/tweaks.js"></script>
+</body>
+</html>

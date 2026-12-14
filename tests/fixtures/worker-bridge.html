@@ -1,0 +1,145 @@
+<!doctype html>
+<html data-result="pending" data-cgpui-surface="chat" data-cgpui-surface-serial="1"><head><meta charset="utf-8">
+<title>ZIP/native image routing real-origin test</title>
+<style>body{font:15px sans-serif}form{width:1000px}#prompt-textarea{display:block;width:650px;height:90px;border:1px solid}</style>
+</head><body>
+<form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true" role="textbox">Type here</div><input id="upload-images" type="file" accept="image/png,image/jpeg" multiple><input id="upload-files" type="file" multiple></form>
+<div id="generating" hidden>ChatGPT generating...</div>
+<div id="drop-overlay" hidden>Drop files here</div>
+<script>
+(function(){
+ const root=document.documentElement;
+ root.dataset.cgpuiAttachmentSettings=JSON.stringify({zipAutoMode:true,pasteTextThreshold:2500});
+ const overlay=document.getElementById("drop-overlay");
+ document.body.addEventListener("dragleave",()=>{overlay.hidden=true;});
+ let stage=0, mixedPhase=0;
+ const PAGE_BYTES=2560*1024;
+ const SCREEN_BYTES=128*1024;
+
+ function pngBytes(width,height,size,seed){
+   const a=new Uint8Array(size); a.fill(seed&255);
+   a.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a],0);
+   a.set([0,0,0,13,0x49,0x48,0x44,0x52],8);
+   a[16]=(width>>>24)&255;a[17]=(width>>>16)&255;a[18]=(width>>>8)&255;a[19]=width&255;
+   a[20]=(height>>>24)&255;a[21]=(height>>>16)&255;a[22]=(height>>>8)&255;a[23]=height&255;
+   return a;
+ }
+ function screenBytes(seed=7){return pngBytes(1440,900,SCREEN_BYTES,seed);}
+ function longBytes(index,size=PAGE_BYTES){return pngBytes(690,4000,size,index+17);}
+ function longFile(index,name){return new File([longBytes(index)],name||("page-"+(index+1)+".png"),{type:"image/png"});}
+ function screenFile(name,seed){return new File([screenBytes(seed)],name||"screenshot.png",{type:"image/png"});}
+ function transfer(files){const dt=new DataTransfer();files.forEach(f=>dt.items.add(f));return dt;}
+ function webtoonFiles(){return Array.from({length:10},(_,i)=>longFile(i));}
+
+ function addChip(form,file,markup){
+   if(markup) root.dataset.markupSeen="yes";
+   // Deliberately expose attachment DOM far after the extension should finish.
+   // Product code must not wait for this signal.
+   setTimeout(()=>{
+     const chip=document.createElement("div");chip.dataset.testid="attachment";chip.textContent=file.name;form.appendChild(chip);
+     if(markup){const mark=document.createElement("button");mark.dataset.testid="image-markup";mark.textContent="Mark";form.appendChild(mark);}
+   },12000);
+ }
+ async function sameBytes(file,expected){
+   const got=new Uint8Array(await file.arrayBuffer());
+   if(got.length!==expected.length)throw Error("native-byte-length");
+   for(let i=0;i<got.length;i++)if(got[i]!==expected[i])throw Error("native-byte-"+i);
+ }
+ function expectedZipEntry(name){
+   if(/^page-(\d+)\.png$/.test(name)) return longBytes(Number(name.match(/^page-(\d+)/)[1])-1);
+   if(name==="mixed-long.png") return longBytes(31);
+   throw Error("unknown-entry-"+name);
+ }
+ async function checkZip(file,count){
+   const buffer=await file.arrayBuffer(),data=new Uint8Array(buffer),v=new DataView(buffer);
+   let end=-1;
+   for(let i=data.length-22;i>=Math.max(0,data.length-65557);i--){if(v.getUint32(i,true)===0x06054b50){end=i;break}}
+   if(end<0||v.getUint16(end+10,true)!==count)throw Error("zip-entries");
+   let pos=v.getUint32(end+16,true);
+   for(let i=0;i<count;i++){
+     if(v.getUint32(pos,true)!==0x02014b50)throw Error("central-header-"+i);
+     if(v.getUint16(pos+10,true)!==0)throw Error("not-store");
+     const size=v.getUint32(pos+24,true),len=v.getUint16(pos+28,true),extra=v.getUint16(pos+30,true),comment=v.getUint16(pos+32,true);
+     const name=new TextDecoder().decode(data.subarray(pos+46,pos+46+len)),expected=expectedZipEntry(name);
+     if(size!==expected.length)throw Error("bad-size-"+name);
+     const local=v.getUint32(pos+42,true);
+     if(v.getUint32(local,true)!==0x04034b50)throw Error("bad-local");
+     const start=local+30+v.getUint16(local+26,true)+v.getUint16(local+28,true);
+     const restored=data.subarray(start,start+size);
+     for(let j=0;j<restored.length;j++)if(restored[j]!==expected[j])throw Error("bad-byte-"+name+"-"+j);
+     pos+=46+len+extra+comment;
+   }
+ }
+
+ function attach(form){
+   for(const input of form.querySelectorAll('input[type=file]')) input.addEventListener("change",async event=>{
+     try{
+       const files=Array.from(event.target.files||[]);
+       if(stage===0){
+         if(event.target.id!=="upload-images")throw Error("ordinary-not-image-input");
+         if(files.length!==1||files[0].name!=="screenshot.png"||files[0].name.endsWith(".zip"))throw Error("ordinary-not-native");
+         await sameBytes(files[0],screenBytes(7));addChip(form,files[0],true);
+         stage=1;setTimeout(runDrop,100);return;
+       }
+       if(stage===1){
+         if(event.target.id!=="upload-files")throw Error("zip-not-general-input");
+         if(files.length!==1||!files[0].name.endsWith(".zip"))throw Error("long-not-zip");
+         addChip(form,files[0],false);await checkZip(files[0],10);
+         if(!overlay.hidden)throw Error("drop-overlay-stuck");
+         stage=2;setTimeout(runMixed,100);return;
+       }
+       if(stage===2&&mixedPhase===0){
+         if(event.target.id!=="upload-images")throw Error("mixed-native-not-image-input");
+         if(files.length!==1||files[0].name!=="mixed-screen.png")throw Error("mixed-native-missing");
+         await sameBytes(files[0],screenBytes(9));addChip(form,files[0],true);mixedPhase=1;return;
+       }
+       if(stage===2&&mixedPhase===1){
+         if(event.target.id!=="upload-files")throw Error("mixed-zip-not-general-input");
+         if(files.length!==1||!files[0].name.endsWith(".zip"))throw Error("mixed-zip-missing");
+         addChip(form,files[0],false);await checkZip(files[0],1);
+         stage=3;setTimeout(runZipOff,100);return;
+       }
+       if(stage===3){
+         if(files.length!==1||files[0].name!=="off-long.png"||files[0].name.endsWith(".zip"))throw Error("zip-off-not-native");
+         addChip(form,files[0],true);
+         const elapsed=Date.now()-Number(root.dataset.startedAt||Date.now());
+       root.dataset.result=root.dataset.markupSeen!=="yes"?"markup-missing":elapsed>=9000?"fail-attachment-monitor-wait":"pass";
+       }
+     }catch(e){root.dataset.result="fail-"+e.message;}
+   });
+ }
+
+ function dispatchPaste(files){
+   const dt=transfer(files),editor=document.getElementById("prompt-textarea");editor.focus();
+   const e=new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true,composed:true});
+   editor.dispatchEvent(e);
+   return e;
+ }
+ function runDrop(){
+   document.getElementById("generating").hidden=false;overlay.hidden=false;
+   const dt=transfer(webtoonFiles());
+   const e=new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,composed:true});
+   document.body.dispatchEvent(e);
+   if(!e.defaultPrevented){root.dataset.result="drop-not-captured";return;}
+ }
+ function runMixed(){
+   const e=dispatchPaste([screenFile("mixed-screen.png",9),longFile(31,"mixed-long.png")]);
+   if(!e.defaultPrevented)root.dataset.result="mixed-not-captured";
+ }
+ function runZipOff(){
+   root.dataset.cgpuiAttachmentSettings=JSON.stringify({zipAutoMode:false,pasteTextThreshold:2500});
+   const file=longFile(41,"off-long.png"),dt=transfer([file]);
+   const e=new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,composed:true});
+   document.body.dispatchEvent(e);
+   if(e.defaultPrevented){root.dataset.result="zip-off-intercepted";return;}
+   const input=document.getElementById("upload-images"),native=new DataTransfer();native.items.add(file);input.files=native.files;input.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+ }
+ attach(document.querySelector("form"));
+ window.addEventListener("load",()=>setTimeout(()=>{
+   root.dataset.startedAt=String(Date.now());
+   const e=dispatchPaste([screenFile("screenshot.png",7)]);
+   if(!e.defaultPrevented)root.dataset.result="ordinary-not-captured";
+ },350));
+ setTimeout(()=>{if(root.dataset.result!=="pass")root.dataset.result="timeout-"+root.dataset.result;},70000);
+})();
+</script></body></html>

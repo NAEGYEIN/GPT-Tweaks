@@ -1,0 +1,212 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>current runtime and performance fixture</title>
+<style>
+  body{font:15px sans-serif;margin:16px}
+  [role="group"][aria-label="Composer mode"]{display:flex;gap:6px}
+  #actual-model{display:block;width:190px;height:32px;margin:12px 0}
+  form{width:900px;min-height:150px}
+  .toolbar{display:flex;align-items:center;gap:4px;height:40px}
+  #prompt-textarea{display:block;width:700px;height:64px}
+  [role="menu"]{position:absolute;display:block;background:white;border:1px solid #aaa;padding:4px;z-index:10}
+  [role="menu"] button{display:block;width:180px;height:30px}
+  #thread{width:760px}
+  [data-testid^="conversation-turn-"]{min-height:260px;border-bottom:1px solid #ddd;padding:10px}
+</style>
+<script>
+  const fixtureParams = new URLSearchParams(location.search);
+  if(localStorage.getItem("cgpui.settings.v1")===null) localStorage.setItem("cgpui.settings.v1", JSON.stringify({
+    screenOptimization:true,
+    zipAutoMode:true,
+    pasteTextThreshold:2500, sendShortcut:"Ctrl+Enter", newlineShortcut:"Enter",
+    newChatLink:true, menuLinks:true, wideChat:true, chatMaxWidth:1400
+  }));
+  window.queryCounts={turns:0,projects:0};
+  for(const proto of [Document.prototype,Element.prototype]){
+    const original=proto.querySelectorAll;
+    proto.querySelectorAll=function(selector){
+      const text=String(selector||"");
+      if(text.includes('conversation-turn-')) window.queryCounts.turns++;
+      if(text.includes('data-app-action-sidebar-project-row')) window.queryCounts.projects++;
+      return original.call(this,selector);
+    };
+  }
+  window.modelTriggerClicks=0;
+  window.choiceClicks={"GPT-6":0,"GPT-6.1 Sol":0,"GPT-6 Mini":0,"GPT-5.6 Sol":0};
+  window.effortClicks={High:0,Medium:0,Instant:0};
+  window.menuDisabled=false;
+  window.menuDelay=0;
+</script>
+</head>
+<body>
+<nav id="fixture-navigation"><a id="new-chat" href="/">New chat</a>
+  <button id="fixture-library" type="button">Library</button>
+  <div data-app-action-sidebar-project-row data-app-action-sidebar-project-id="g-p-fixture"><button id="fixture-project" type="button" aria-label="New chat" draggable="false">+</button></div>
+</nav>
+<div role="group" aria-label="Composer mode">
+  <button id="chat-mode" type="button" aria-pressed="true">Chat</button>
+  <button id="work-mode" type="button" aria-pressed="false">Work</button>
+</div>
+<script>
+if(new URLSearchParams(location.search).has("blank")){
+  document.getElementById("chat-mode").setAttribute("aria-pressed","false");
+  document.getElementById("work-mode").setAttribute("aria-pressed","false");
+}
+</script>
+<button id="actual-model" type="button" aria-label="Model selector" aria-haspopup="menu">GPT-6.1 Sol High</button>
+<div id="thread">
+  <article data-testid="conversation-turn-1"><p>alpha historical message</p><pre><code>const alpha = 1;</code></pre></article>
+  <article data-testid="conversation-turn-2"><p>beta historical message with table</p><table><tbody><tr><td>BETA-CELL</td></tr></tbody></table></article>
+  <article data-testid="conversation-turn-3"><p>gamma historical message</p><img alt="fixture-image" width="20" height="20"></article>
+  <article data-testid="conversation-turn-4"><p id="streaming-text">latest message</p></article>
+</div>
+<main id="delayed-composer-root"><div id="delayed-composer-mount"></div></main>
+<form data-chatgpt-composer>
+  <div class="toolbar"><button type="button" data-testid="composer-plus-btn" aria-label="Add files and more">+</button></div>
+  <textarea id="prompt-textarea"></textarea>
+</form>
+<script>
+(function(){
+  const actual=document.getElementById("actual-model");
+  let currentFamily="GPT-6.1 Sol";
+  let menuTimer=0;
+
+  function removeMenu(){document.getElementById("model-menu")?.remove();}
+  function setActual(value){
+    removeMenu();
+    actual.textContent=value;
+    if(/^GPT-6(?:\s|$)/.test(value)) currentFamily="GPT-6";
+    else if(/^GPT-5\.6 Sol(?:\s|$)/.test(value)) currentFamily="GPT-5.6 Sol";
+    else if(/^GPT-6\.1 Sol(?:\s|$)/.test(value)) currentFamily="GPT-6.1 Sol";
+    else if(/^GPT-6 Mini(?:\s|$)/.test(value)) currentFamily="GPT-6 Mini";
+  }
+
+  function renderEffortMenu(family){
+    removeMenu();
+    const menu=document.createElement("div");
+    menu.id="model-menu"; menu.setAttribute("role","menu");
+    for(const effort of ["High","Medium","Instant"]){
+      const b=document.createElement("button");
+      b.type="button"; b.setAttribute("role","menuitem"); b.textContent=effort;
+      b.addEventListener("click",()=>{
+        window.effortClicks[effort]++;
+        setActual(family+" "+effort);
+      });
+      menu.appendChild(b);
+    }
+    document.body.appendChild(menu);
+  }
+
+  function renderModelMenu(){
+    removeMenu();
+    if(window.menuDisabled) return;
+    const menu=document.createElement("div");
+    menu.id="model-menu"; menu.setAttribute("role","menu");
+    if(fixtureParams.get("described")==="1"){
+      const decoy=document.createElement("button");
+      decoy.type="button"; decoy.setAttribute("role","menuitem");
+      decoy.innerHTML='<span>GPT-5.6 Sol</span><small>High</small>';
+      decoy.addEventListener("click",()=>{
+        window.effortClicks.High++;
+        setActual("GPT-5.6 Sol High");
+      });
+      menu.appendChild(decoy);
+    }
+
+    const rows=[
+      ["GPT-6.1 Sol","GPT-6.1 Sol"],
+      ["GPT-6 Mini","GPT-6 Mini"],
+      ["GPT-6","GPT-6"],
+      ["GPT-5.6 Sol","GPT-5.6 Sol"]
+    ];
+    for(const [label,family] of rows){
+      const b=document.createElement("button");
+      b.type="button"; b.setAttribute("role","menuitem");
+      if(label==="GPT-5.6 Sol" && fixtureParams.get("described")==="1"){
+        b.innerHTML='<span>GPT-5.6 Sol</span><small>Recommended for complex tasks</small>';
+      }else{
+        b.textContent=label;
+      }
+      b.addEventListener("click",()=>{
+        window.choiceClicks[label]++;
+        currentFamily=family;
+        actual.textContent=family+" Instant";
+        renderEffortMenu(family);
+      });
+      menu.appendChild(b);
+    }
+    document.body.appendChild(menu);
+  }
+
+  actual.addEventListener("click",()=>{
+    window.modelTriggerClicks++;
+    if(document.getElementById("model-menu")){removeMenu();return;}
+    clearTimeout(menuTimer);
+    menuTimer=setTimeout(renderModelMenu,window.menuDelay);
+  });
+
+  window.libraryClicks=0;
+  document.getElementById("fixture-library").addEventListener("click",()=>window.libraryClicks++);
+  // Test-only transactional writer, exercising the real runtime's
+  // invalidation/reload path. Resolve after the committed snapshot is applied.
+  window.setLinkSettings=async patch=>{
+    await new Promise((resolve,reject)=>{
+      const request=indexedDB.open("cgpui.settings",1);
+      request.onupgradeneeded=()=>request.transaction.abort();
+      request.onerror=()=>reject(request.error);
+      request.onsuccess=()=>{
+        const db=request.result,tx=db.transaction("settings","readwrite");
+        const store=tx.objectStore("settings"),read=store.get("cgpui.settings.v1");
+        read.onsuccess=()=>{
+          const record=read.result;
+          store.put({revision:record.revision+1,settings:{...record.settings,...patch}},"cgpui.settings.v1");
+        };
+        tx.oncomplete=()=>{db.close();resolve();};
+        tx.onabort=()=>{db.close();reject(tx.error);};
+      };
+    });
+    const applied=new Promise(resolve=>document.addEventListener("cgpui-keyboard-settings",resolve,{once:true}));
+    const channel=new BroadcastChannel("cgpui.settings.v1");
+    channel.postMessage("changed");
+    channel.close();
+    await applied;
+  };
+  window.setActualModel=setActual;
+  window.setSurface=(surface)=>{
+    document.getElementById("chat-mode").setAttribute("aria-pressed",String(surface==="chat"));
+    document.getElementById("work-mode").setAttribute("aria-pressed",String(surface==="work"));
+  };
+  window.remountComposer=()=>{
+    const old=document.querySelector("form[data-chatgpt-composer]");
+    const fresh=document.createElement("form");
+    fresh.setAttribute("data-chatgpt-composer","");
+    fresh.innerHTML='<div class="toolbar"><button type="button" data-testid="composer-plus-btn" aria-label="Add files and more">+</button></div><textarea id="prompt-textarea"></textarea>';
+    old.replaceWith(fresh);
+  };
+  document.getElementById("new-chat").addEventListener("click",event=>{
+    event.preventDefault();
+    clearTimeout(menuTimer);
+    removeMenu();
+    setActual("GPT-6 Instant");
+    window.remountComposer();
+  });
+  window.routeTo=(url)=>{
+    clearTimeout(menuTimer);
+    removeMenu();
+    history.pushState({}, "", url);
+  };
+  window.setScreenOptimization=enabled=>window.setLinkSettings({screenOptimization:enabled});
+})();
+</script>
+<script>
+if(new URLSearchParams(location.search).get("delayed")==="1"){
+  const delayedForm=document.querySelector("form[data-chatgpt-composer]");
+  delayedForm.remove();
+  setTimeout(()=>document.getElementById("delayed-composer-mount").appendChild(delayedForm),350);
+}
+</script>
+<script src="/tweaks.js"></script>
+</body>
+</html>
