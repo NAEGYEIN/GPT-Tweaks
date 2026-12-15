@@ -1,19 +1,37 @@
 # ChatGPT Tweaks
 
-An independent Chrome/Brave extension for long ChatGPT conversations. It reduces rendering work for off-screen messages, adds configurable send and newline shortcuts, and can turn long pasted text into a TXT attachment. It is not affiliated with OpenAI and does not block ads.
+> 나: 이전 답변 한 줄만 다시 볼게.  
+> 스크롤바: **2부 시작합니다.**
 
-## Install from source
+긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장 프로그램입니다.
 
-1. Download the source and open a terminal in its directory. Install Node.js if it is not already available.
-2. Run `npm run build`. The build uses the checked-in assets and does not require an npm install or the private updater.
-3. In Chrome or Brave, open the Extensions page, enable Developer mode, select **Load unpacked**, and choose `dist/extension`.
+**[⬇️ v0.8.0 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.8.0/GPT-Tweaks-v0.8.0.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.8.0) · [MIT](LICENSE)
 
-The manifest requests access only to `https://chatgpt.com/*` to apply the interface and attachment features there. ChatGPT's own upload flow handles files that you attach. Shortcuts and attachment behavior can vary across ChatGPT views.
+## 뭐가 편해지나요?
 
-## Development
+**🧵 대화가 길어졌을 때**  
+화면 밖에 쌓인 이전 답변은 그리기를 미뤄 브라우저가 한꺼번에 처리할 일을 줄입니다. 대화 내용은 지우지 않습니다.
 
-Run `npm test` for the default local checks. Optional browser checks require additional setup. No quantified performance improvement or browser-wide compatibility is claimed.
+**📎 초안 전체를 붙여넣을 때**  
+입력창에 긴 벽을 쌓는 대신, 설정한 길이 이상이면 TXT로 첨부할 수 있어요. 짧은 글은 그대로 붙습니다.
 
-## License
+**⌨️ 줄만 바꾸려다가 보내 버렸을 때**  
+기본값은 **Enter로 줄바꿈**, **Ctrl+Enter로 전송**. 확장 아이콘에서 바꿀 수 있어요.
 
-The extension is available under the [MIT License](LICENSE). Bundled fflate retains its [own MIT license and copyright notice](src/vendor-fflate-LICENSE.txt).
+## 설치
+
+1. 위의 **v0.8.0 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.8.0.zip`을 받으세요.
+2. Chrome은 `chrome://extensions`, Brave는 `brave://extensions`에서 **개발자 모드**를 켭니다.
+3. **압축해제된 확장 프로그램을 로드**를 눌러 `manifest.json`이 있는 폴더를 고르고, ChatGPT 탭을 새로고침합니다.
+
+## 적용 범위
+
+- 사이트 접근 권한은 `https://chatgpt.com/*`에 한정됩니다. 첨부는 ChatGPT의 기본 업로드 경로로 전달합니다.
+- ChatGPT 화면에 따라 동작이 다를 수 있어요. 공개 v0.8.0에서는 Dots의 TXT·이미지 첨부 최적화가 일부 적용되지 않습니다.
+- OpenAI와 제휴하지 않은 독립 프로젝트입니다. 광고 차단 확장 프로그램은 아닙니다.
+
+## 개발 · 라이선스
+
+Node.js에서 `npm run build`를 실행하면 `dist/extension`이 만들어집니다. 빌드에 `npm install`은 필요 없습니다. 검사는 `npm test`입니다.
+
+[MIT](LICENSE). 함께 배포하는 fflate의 [MIT 라이선스와 저작권 표시](src/vendor-fflate-LICENSE.txt)는 별도로 유지합니다.
