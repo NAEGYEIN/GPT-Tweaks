@@ -90,26 +90,6 @@ footer { justify-content: space-between; gap: 8px; margin-top: 12px; color: var(
   text-decoration: underline;
 }
 
-.shortcut-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
-}
-.shortcut-row:first-of-type { margin-top: 8px; }
-.shortcut-row span { display: grid; gap: 2px; }
-.shortcut-row small { color: var(--muted); font-size: 11px; }
-.shortcut-button {
-  min-width: 104px;
-  margin: 0;
-  font-variant-numeric: tabular-nums;
-}
-.shortcut-button.capturing {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
 
 .advanced {
   margin-top: 10px;

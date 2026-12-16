@@ -80,7 +80,7 @@ function surfaceHarness(source) {
   const h=new Function("evidence","document","publishSurfaceState","injectStyles","applyAll","deactivateChatFeatures","refreshComposerLifecycleObserver","refreshScopedMutationRoots","queueMicrotask","requestAnimationFrame","setTimeout","clearTimeout","performance",
     "let currentSurface='unknown', pendingSurfaceRequest=null, surfaceTransitionTimer=0, surfaceSettleTimer=0;\n"+
     "const surfaceFromComposerModeGroup=()=>evidence.mode,surfaceFromRoute=()=>evidence.route,activeSurfaceFromDom=()=>evidence.active,surfaceFromConversationNav=()=>evidence.nav,surfaceFromComposerShell=()=>evidence.shell;\n"+
-    extract("detectSurface","isChatSurface")+extract("setSurface","applyWideLayout")+
+    extract("detectSurface","isChatSurface")+extract("setSurface","injectStyles")+
     "\nreturn {detectSurface,refreshSurface,beginSurfaceTransition,scheduleSurfaceSettle,current:()=>currentSurface};")(
     evidence,{body:{}},(surface,bump)=>published.push([surface,bump]),()=>{},()=>{},()=>{},()=>{},()=>{},
     fn=>queue.push(fn),fn=>frames.push(fn),(fn,delay)=>{const id=++serial;timers.set(id,{fn,delay});return id;},id=>timers.delete(id),{now:()=>0});

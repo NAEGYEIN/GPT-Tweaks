@@ -3,77 +3,17 @@
 const APP = "chatgpt-tweaks";
 const $ = (id) => document.getElementById(id);
 const controls = {
-  wideChat: $("wideChat"),
   screenOptimization: $("screenOptimization"),
   newChatLink: $("newChatLink"),
   menuLinks: $("menuLinks"),
 
   pasteTextThreshold: $("pasteTextThreshold"),
-  sendShortcut: $("sendShortcut"),
-  newlineShortcut: $("newlineShortcut"),
 };
 
 let tabId = null;
 let state = null;
 let settingsQueue = Promise.resolve();
-let shortcutCapture = null;
 let diagnosticBusy = false;
-
-function shortcutKeyName(event) {
-  const key = String(event?.key || "");
-  if (!key || ["Control", "Shift", "Alt", "Meta", "OS", "AltGraph"].includes(key)) return "";
-  if (key === " ") return "Space";
-  if (key === "Esc") return "Escape";
-  if (key.length === 1) return key.toUpperCase();
-  return key;
-}
-
-function safeShortcut(value) {
-  if (typeof value !== 'string' || !value) return '';
-  const match = /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Meta\+)?(.+)$/.exec(value);
-  if (!match) return '';
-  const key = match[5];
-  if (['Control','Shift','Alt','Meta','OS','AltGraph','Dead','Process','Unidentified'].includes(key)) return '';
-  const character = [...key].length === 1 || key === 'Space';
-  if (!character && !/^[A-Za-z][A-Za-z0-9]*$/.test(key)) return '';
-  if (character && !match[1] && !match[2] && !match[4]) return '';
-  if (/\s/.test(key)) return '';
-  return value;
-}
-
-function shortcutFromEvent(event) {
-  const key = shortcutKeyName(event);
-  if (!key) return "";
-  const parts = [];
-  if (event.ctrlKey) parts.push("Ctrl");
-  if (event.altKey) parts.push("Alt");
-  if (event.shiftKey) parts.push("Shift");
-  if (event.metaKey) parts.push("Meta");
-  parts.push(key);
-  return safeShortcut(parts.join("+"));
-}
-
-function shortcutLabel(value) {
-  return value || "사용 안 함";
-}
-
-function renderShortcutCapture() {
-  for (const key of ["sendShortcut", "newlineShortcut"]) {
-    const button = controls[key];
-    const active = shortcutCapture === key;
-    button.classList.toggle("capturing", active);
-    button.textContent = active ? "키 입력…" : shortcutLabel(state?.settings?.[key] || "");
-  }
-}
-
-function shortcutHasUnsafeBareCharacter(event) {
-  const key = shortcutKeyName(event);
-  const raw = String(event?.key || "");
-  return event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph") ||
-    (key && ([...raw].length === 1 || key === "Space" || !/^[A-Za-z][A-Za-z0-9]*$/.test(key)) &&
-      !event.ctrlKey && !event.altKey && !event.metaKey) ||
-    ["Dead", "Process", "Unidentified"].includes(key);
-}
 
 
 function setNotice(message = "", kind = "warn") {
@@ -118,12 +58,10 @@ function render(snapshot) {
   if (!snapshot?.ok) return;
   state = snapshot;
   const settings = snapshot.settings || {};
-  controls.wideChat.checked = !!settings.wideChat;
   controls.screenOptimization.checked = settings.screenOptimization !== false;
   controls.newChatLink.checked = !!settings.newChatLink;
   controls.menuLinks.checked = !!settings.menuLinks;
   controls.pasteTextThreshold.value = String(settings.pasteTextThreshold);
-  renderShortcutCapture();
   $("surface").textContent = surfaceLabel(snapshot.surface);
   $("version").textContent = "v" + displayVersion(snapshot.version || chrome.runtime.getManifest().version);
   setEnabled(true);
@@ -199,54 +137,12 @@ async function savePatch(patch) {
   }
 }
 
-for (const key of ["wideChat", "screenOptimization", "newChatLink", "menuLinks"]) {
+for (const key of ["screenOptimization", "newChatLink", "menuLinks"]) {
   controls[key].addEventListener("change", () => patch({ [key]: controls[key].checked }));
 }
 
 controls.pasteTextThreshold.addEventListener("change", () => patch({ pasteTextThreshold: Number(controls.pasteTextThreshold.value) }));
 
-for (const key of ["sendShortcut", "newlineShortcut"]) {
-  controls[key].addEventListener("click", () => {
-    shortcutCapture = key;
-    setNotice("원하는 키 조합을 누르세요. Esc는 취소입니다.", "ok");
-    renderShortcutCapture();
-  });
-  controls[key].addEventListener("keydown", async (event) => {
-    if (shortcutCapture !== key) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (event.key === "Escape") {
-      shortcutCapture = null;
-      setNotice("");
-      renderShortcutCapture();
-      return;
-    }
-    if (event.key === "Backspace" || event.key === "Delete") {
-      shortcutCapture = null;
-      await patch({ [key]: "" });
-      renderShortcutCapture();
-      return;
-    }
-    if (shortcutHasUnsafeBareCharacter(event)) {
-      setNotice("문자 단독 키는 일반 입력과 충돌합니다. Ctrl/Alt/Meta와 조합하거나 Enter 같은 기능 키를 사용하세요.");
-      return;
-    }
-
-    const shortcut = shortcutFromEvent(event);
-    if (!shortcut) return;
-    const otherKey = key === "sendShortcut" ? "newlineShortcut" : "sendShortcut";
-    const other = String(state?.settings?.[otherKey] || "");
-    if (shortcut === other) {
-      setNotice("전송과 줄바꿈에 같은 단축키를 지정할 수 없습니다.");
-      return;
-    }
-
-    shortcutCapture = null;
-    await patch({ [key]: shortcut });
-    renderShortcutCapture();
-  });
-}
 
 $("reloadPage").addEventListener("click", async () => {
   const button = $("reloadPage");

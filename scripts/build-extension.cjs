@@ -15,7 +15,6 @@ fs.copyFileSync(path.join(root, "manifest.json"), path.join(out, "manifest.json"
 for (const file of [
   "content.js",
   "tweaks.js",
-  "keyboard-main.js",
   "zip-worker.js",
   "zip-bridge.js",
   "zip-bridge.html",

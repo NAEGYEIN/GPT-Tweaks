@@ -5,7 +5,7 @@
 
 긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장 프로그램입니다.
 
-**[⬇️ v0.8.0 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.8.0/GPT-Tweaks-v0.8.0.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.8.0) · [MIT](LICENSE)
+**[⬇️ v0.8.2 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.8.2/GPT-Tweaks-v0.8.2.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.8.2) · [MIT](LICENSE)
 
 ## 뭐가 편해지나요?
 
@@ -16,18 +16,18 @@
 입력창에 긴 벽을 쌓는 대신, 설정한 길이 이상이면 TXT로 첨부할 수 있어요. 짧은 글은 그대로 붙습니다.
 
 **⌨️ 줄만 바꾸려다가 보내 버렸을 때**  
-기본값은 **Enter로 줄바꿈**, **Ctrl+Enter로 전송**. 확장 아이콘에서 바꿀 수 있어요.
+확장은 전송·줄바꿈 키에 개입하지 않습니다. 원하는 키는 ChatGPT 자체 설정에서 바꾸세요.
 
 ## 설치
 
-1. 위의 **v0.8.0 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.8.0.zip`을 받으세요.
+1. 위의 **v0.8.2 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.8.2.zip`을 받으세요.
 2. Chrome은 `chrome://extensions`, Brave는 `brave://extensions`에서 **개발자 모드**를 켭니다.
 3. **압축해제된 확장 프로그램을 로드**를 눌러 `manifest.json`이 있는 폴더를 고르고, ChatGPT 탭을 새로고침합니다.
 
 ## 적용 범위
 
 - 사이트 접근 권한은 `https://chatgpt.com/*`에 한정됩니다. 첨부는 ChatGPT의 기본 업로드 경로로 전달합니다.
-- ChatGPT 화면에 따라 동작이 다를 수 있어요. 공개 v0.8.0에서는 Dots의 TXT·이미지 첨부 최적화가 일부 적용되지 않습니다.
+- ChatGPT 화면에 따라 동작이 다를 수 있어요. 공개 v0.8.2에서는 Dots의 TXT·이미지 첨부 최적화가 일부 적용되지 않습니다.
 - OpenAI와 제휴하지 않은 독립 프로젝트입니다. 광고 차단 확장 프로그램은 아닙니다.
 
 ## 개발 · 라이선스

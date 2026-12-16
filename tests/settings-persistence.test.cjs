@@ -5,7 +5,7 @@ const path = require("node:path");
 const popupSource = fs.readFileSync(path.join(__dirname, "../popup/popup.js"), "utf8");
 const runtimeSource = fs.readFileSync(path.join(__dirname, "../src/tweaks.js"), "utf8");
 
-const snapshot = (settings = {}) => ({ok: true, version: "0.7.6", surface: "chat", settings: {wideChat: true, screenOptimization: true, pasteTextThreshold: 1000, ...settings}});
+const snapshot = (settings = {}) => ({ok: true, version: "0.7.6", surface: "chat", settings: {menuLinks: true, screenOptimization: true, pasteTextThreshold: 1000, ...settings}});
 
 async function openPopup(respond) {
   const elements = new Map();
@@ -70,26 +70,26 @@ test("popup treats a negative initial response as unavailable", async () => {
 });
 
 test("reset reports negative responses and restores the last acknowledged setting", async () => {
-  const popup = await openPopup(message => message.type === "get-state" ? snapshot({wideChat: false}) : {ok: false, error: "저장 실패"});
+  const popup = await openPopup(message => message.type === "get-state" ? snapshot({menuLinks: false}) : {ok: false, error: "저장 실패"});
   await popup.element("reset").handlers.click();
   assert.equal(popup.element("notice").dataset.kind, "warn");
   assert.equal(popup.element("notice").textContent, "저장 실패");
-  assert.equal(popup.element("wideChat").checked, false);
+  assert.equal(popup.element("menuLinks").checked, false);
 });
 
-test("successful reset renders width toggle default without a width write", async () => {
-  const popup = await openPopup(message => message.type === "get-state" ? snapshot({wideChat:false}) : snapshot());
+test("successful reset renders menu link toggle default without a menu link write", async () => {
+  const popup = await openPopup(message => message.type === "get-state" ? snapshot({menuLinks:false}) : snapshot());
   await popup.element("reset").handlers.click();
-  assert.equal(popup.element("wideChat").checked,true);
+  assert.equal(popup.element("menuLinks").checked,true);
   assert.equal(popup.element("notice").dataset.kind,"ok");
   assert.deepEqual(popup.messages,["get-state","reset-settings"]);
 });
 
 test("rejected patch restores last acknowledged setting", async () => {
   const popup = await openPopup(message => message.type === "get-state" ? snapshot() : {ok: false, error: "저장 실패"});
-  popup.element("wideChat").checked = false;
-  assert.equal(await popup.patch({wideChat: false}), false);
-  assert.equal(popup.element("wideChat").checked, true);
+  popup.element("menuLinks").checked = false;
+  assert.equal(await popup.patch({menuLinks: false}), false);
+  assert.equal(popup.element("menuLinks").checked, true);
   assert.equal(popup.element("notice").dataset.kind, "warn");
 });
 
@@ -144,7 +144,7 @@ function openRuntime(storage, fixture = {}) {
 
 // Deterministic transactional storage model. Actual Chromium transaction,
 // abort and cross-tab notification behavior remains a separate browser gate.
-function makeStorage(initial = {wideChat: false, chatMaxWidth: 1800, sendShortcut: "Alt+Enter"}) {
+function makeStorage(initial = {menuLinks: false, chatMaxWidth: 1800, sendShortcut: "Alt+Enter"}) {
   let lockTail = Promise.resolve(), txTail = Promise.resolve(), record;
   const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
   const storage = {
@@ -223,8 +223,8 @@ function makeStorage(initial = {wideChat: false, chatMaxWidth: 1800, sendShortcu
 }
 
 for (const [type, extra] of [
-  ["patch-settings", {patch: {wideChat: true, sendShortcut: "Ctrl+Enter"}}],
-  ["import-state", {value: {settings: {wideChat: true, sendShortcut: "Ctrl+Enter"}}}],
+  ["patch-settings", {patch: {menuLinks: true, sendShortcut: "Ctrl+Enter"}}],
+  ["import-state", {value: {settings: {menuLinks: true, sendShortcut: "Ctrl+Enter"}}}],
   ["reset-settings", {}]
 ]) {
   test(type + " storage failure leaves live state and persisted settings unchanged", async () => {
@@ -242,8 +242,9 @@ for (const [type, extra] of [
     storage.fail = false;
     assert.equal((await runtime.request(type, extra)).ok, true);
     const after = (await runtime.request("get-state")).settings;
-    assert.equal(after.wideChat, true);
-    assert.equal(after.sendShortcut, "Ctrl+Enter");
+    assert.equal(after.menuLinks, true);
+
+    assert.equal(after.sendShortcut, undefined);
     assert.deepEqual((await openRuntime(storage).request("get-state")).settings, after);
   });
 }
@@ -252,11 +253,12 @@ test("successful settings storage update is readable by another tab", async () =
   const storage = makeStorage();
   const first = openRuntime(storage);
   const second = openRuntime(storage);
-  assert.equal((await first.request("patch-settings", {patch: {wideChat: true, sendShortcut: "Ctrl+Enter"}})).ok, true);
+  assert.equal((await first.request("patch-settings", {patch: {menuLinks: true, sendShortcut: "Ctrl+Enter"}})).ok, true);
   await storage.flushNotifications();
-  assert.equal(second.settings().wideChat, true);
-  assert.equal((await second.request("get-state")).settings.wideChat, true);
-  assert.equal(JSON.parse(second.keyboard()).sendShortcut, "Ctrl+Enter");
+  assert.equal(second.settings().menuLinks, true);
+  assert.equal((await second.request("get-state")).settings.menuLinks, true);
+
+  assert.equal(second.keyboard(),undefined);
   assert.equal(storage.migrations,1);
   assert.equal(storage.legacyWrites,0);
 });
@@ -384,45 +386,37 @@ test("Chat diagnostics inspect only on request and suppress unexpected model tex
 });
 
 
-test("legacy numeric width is ignored without forcing ON, survives normal storage and does not re-export", async () => {
-  for(const wideChat of [true,false]){
-    const storage=makeStorage({chatMaxWidth:5000,wideChat,screenOptimization:false,pasteTextThreshold:2500});
-    const runtime=openRuntime(storage);
-    let settings=(await runtime.request("get-state")).settings;
-    assert.equal(settings.wideChat,wideChat);
-    assert.equal(settings.chatMaxWidth,undefined);
-    assert.equal(storage.writes,0);
-    settings=(await runtime.request("patch-settings",{patch:{chatMaxWidth:200}})).settings;
-    assert.equal(settings.wideChat,wideChat);
-    settings=(await runtime.request("import-state",{value:{settings:{chatMaxWidth:3000,wideChat,screenOptimization:false,pasteTextThreshold:2500}}})).settings;
-    assert.equal(settings.wideChat,wideChat);
-    assert.equal(settings.screenOptimization,false);
-    assert.equal(settings.pasteTextThreshold,2500);
-    assert.equal((await runtime.request("export-state")).state.settings.chatMaxWidth,undefined);
-    assert.equal(JSON.parse(storage.value).chatMaxWidth,undefined);
-    assert.equal((await runtime.request("reset-settings")).settings.wideChat,true);
+test("legacy width and send settings are ignored on read and import", async () => {
+  const old = {wideChat:true, chatMaxWidth:5000, sendShortcut:"Ctrl+Enter", newlineShortcut:"Enter"};
+  const runtime = openRuntime(makeStorage({...old, pasteTextThreshold:2500}));
+  const [initial, imported] = [(await runtime.request("get-state")).settings,
+    (await runtime.request("import-state", {value:{settings:{...old, pasteTextThreshold:2500}}})).settings];
+  for (const value of [initial,imported]) {
+    for (const name of Object.keys(old)) assert.equal(value[name],undefined);
+    assert.equal(value.pasteTextThreshold,2500);
   }
+  assert.equal(runtime.keyboard(),undefined);
 });
 
-test("explicit width toggle sends only its boolean setting", async () => {
+test("explicit menu link toggle sends only its boolean setting", async () => {
   const patches=[];
   const popup=await openPopup(message=>{
     if(message.type==="patch-settings")patches.push({...message.patch});
     return snapshot(patches.at(-1)||{});
   });
-  popup.element("wideChat").checked=false;
-  await popup.element("wideChat").handlers.change();
-  assert.deepEqual(patches,[{wideChat:false}]);
-  assert.equal(popup.element("wideChat").checked,false);
+  popup.element("menuLinks").checked=false;
+  await popup.element("menuLinks").handlers.change();
+  assert.deepEqual(patches,[{menuLinks:false}]);
+  assert.equal(popup.element("menuLinks").checked,false);
 });
 
 test("an in-flight patch completes before a subsequent reset is sent", async () => {
   let release;
   const popup = await openPopup(message => {
-    if(message.type==="patch-settings") return new Promise(resolve=>{release=()=>resolve(snapshot({wideChat:false}));});
+    if(message.type==="patch-settings") return new Promise(resolve=>{release=()=>resolve(snapshot({menuLinks:false}));});
     return snapshot();
   });
-  const patch = popup.patch({wideChat:false});
+  const patch = popup.patch({menuLinks:false});
   for(let i=0;i<12;i++)await Promise.resolve();
   assert.ok(release);
   const reset = popup.element("reset").handlers.click();
@@ -432,13 +426,13 @@ test("an in-flight patch completes before a subsequent reset is sent", async () 
   await Promise.all([patch,reset]);
   assert.deepEqual(sequenceBefore,["get-state","patch-settings"]);
   assert.deepEqual(popup.messages,["get-state","patch-settings","reset-settings"]);
-  assert.equal(popup.element("wideChat").checked,true);
+  assert.equal(popup.element("menuLinks").checked,true);
 });
 
 test("an older setting acknowledgement does not discard a later queued toggle", async () => {
   let release;
   const patches=[];
-  let current={wideChat:true,screenOptimization:true};
+  let current={menuLinks:true,screenOptimization:true};
   const popup=await openPopup(message=>{
     if(message.type==="patch-settings"){
       patches.push({...message.patch});
@@ -449,10 +443,10 @@ test("an older setting acknowledgement does not discard a later queued toggle", 
   });
   const before=popup.patch({screenOptimization:false});
   for(let i=0;i<12;i++)await Promise.resolve();
-  const after=popup.patch({wideChat:false});
+  const after=popup.patch({menuLinks:false});
   release();await Promise.all([before,after]);
-  assert.deepEqual(patches,[{screenOptimization:false},{wideChat:false}]);
-  assert.equal(popup.element("wideChat").checked,false);
+  assert.deepEqual(patches,[{screenOptimization:false},{menuLinks:false}]);
+  assert.equal(popup.element("menuLinks").checked,false);
   assert.equal(popup.element("screenOptimization").checked,false);
 });
 
@@ -477,61 +471,39 @@ test("TXT defaults to 1000 for missing, removed or invalid settings and preserve
   }
 });
 
-test("unsafe and duplicate shortcut bindings fail closed at every setting boundary", async () => {
-  for (const settings of [
-    {sendShortcut:"A",newlineShortcut:"Shift+B"},
-    {sendShortcut:"Space",newlineShortcut:"Shift+Space"},
-    {sendShortcut:"Ctrl+Enter",newlineShortcut:"Ctrl+Enter"},
-    {sendShortcut:null,newlineShortcut:42},
-  ]) {
-    const expected = {sendShortcut:"",newlineShortcut:""};
-    const pair = s => ({sendShortcut:s.sendShortcut,newlineShortcut:s.newlineShortcut});
-    assert.deepEqual(pair((await openRuntime(makeStorage(settings)).request("get-state")).settings), expected);
-    const runtime = openRuntime(makeStorage({}));
-    assert.deepEqual(pair((await runtime.request("patch-settings",{patch:settings})).settings), expected);
-    assert.deepEqual(pair((await runtime.request("import-state",{value:{settings}})).settings), expected);
-    await runtime.sync(JSON.stringify(settings));
-    assert.deepEqual(pair((await runtime.request("get-state")).settings), expected);
-    assert.deepEqual(JSON.parse(runtime.keyboard()), expected);
-  }
-  const r = openRuntime(makeStorage({sendShortcut:"Ctrl++",newlineShortcut:""}));
-  assert.equal((await r.request("get-state")).settings.sendShortcut,"Ctrl++");
-  assert.equal((await r.request("get-state")).settings.newlineShortcut,"");
-  assert.equal((await r.request("reset-settings")).settings.sendShortcut,"Ctrl+Enter");
-});
 
-test("failed import preserves acknowledged width toggle and does not write settings", async () => {
-  const popup=await openPopup(message=>message.type==="import-state"?{ok:false,error:"invalid backup"}:snapshot({wideChat:false}));
+test("failed import preserves acknowledged menu link toggle and does not write settings", async () => {
+  const popup=await openPopup(message=>message.type==="import-state"?{ok:false,error:"invalid backup"}:snapshot({menuLinks:false}));
   await popup.element("importSettingsFile").handlers.change({target:{files:[{text:async()=>JSON.stringify({invalid:true})}]}});
   assert.deepEqual(popup.messages,["get-state","import-state"]);
-  assert.equal(popup.element("wideChat").checked,false);
+  assert.equal(popup.element("menuLinks").checked,false);
   assert.equal(popup.element("notice").textContent,"invalid backup");
 });
 
 test("slow import is ordered before a later settings patch", async () => {
   let release;
-  let current={wideChat:true,screenOptimization:true};
+  let current={menuLinks:true,screenOptimization:true};
   const popup=await openPopup(message=>{
     if(message.type==="import-state") current={...message.value.settings};
     if(message.type==="patch-settings") current={...current,...message.patch};
     return snapshot(current);
   });
-  const imported=popup.element("importSettingsFile").handlers.change({target:{files:[{text:()=>new Promise(resolve=>{release=()=>resolve(JSON.stringify({settings:{wideChat:false,screenOptimization:true}}));})}]}});
+  const imported=popup.element("importSettingsFile").handlers.change({target:{files:[{text:()=>new Promise(resolve=>{release=()=>resolve(JSON.stringify({settings:{menuLinks:false,screenOptimization:true}}));})}]}});
   for(let i=0;i<12;i++)await Promise.resolve();
   const patch=popup.patch({screenOptimization:false});
   assert.deepEqual(popup.messages,["get-state"]);
   release();await Promise.all([imported,patch]);
   assert.deepEqual(popup.messages,["get-state","import-state","patch-settings"]);
-  assert.equal(popup.element("wideChat").checked,false);
+  assert.equal(popup.element("menuLinks").checked,false);
   assert.equal(current.screenOptimization,false);
 });
 
 test("file read failure and failed reset keep previous settings",async()=>{
   for(const type of ["import","reset"]){
-    const popup=await openPopup(message=>message.type==="reset-settings"?{ok:false,error:"reset failed"}:snapshot({wideChat:false}));
+    const popup=await openPopup(message=>message.type==="reset-settings"?{ok:false,error:"reset failed"}:snapshot({menuLinks:false}));
     if(type==="import")await popup.element("importSettingsFile").handlers.change({target:{files:[{text:async()=>{throw Error("read failed");}}]}});
     else await popup.element("reset").handlers.click();
-    assert.equal(popup.element("wideChat").checked,false);
+    assert.equal(popup.element("menuLinks").checked,false);
     assert.equal(popup.messages.includes("patch-settings"),false);
     assert.match(popup.element("notice").textContent,/failed/);
   }
@@ -586,18 +558,18 @@ test("reset and import replace at their lock position; later patches merge with 
   const a=openRuntime(storage),b=openRuntime(storage);
   await Promise.all([a.ready,b.ready]);
   const operations=[
-    a.request("patch-settings",{patch:{wideChat:false}}),
+    a.request("patch-settings",{patch:{menuLinks:false}}),
     b.request("reset-settings"),
     a.request("patch-settings",{patch:{zipAutoMode:false}}),
     b.request("import-state",{value:{settings:{chatMaxWidth:1800,screenOptimization:false}}}),
-    a.request("patch-settings",{patch:{wideChat:false}})
+    a.request("patch-settings",{patch:{menuLinks:false}})
   ];
   assert.ok((await Promise.all(operations)).every(r=>r.ok));
   const result=JSON.parse(storage.value);
   assert.equal(result.chatMaxWidth,undefined);
   assert.equal(result.screenOptimization,false);
   assert.equal(result.zipAutoMode,true);
-  assert.equal(result.wideChat,false);
+  assert.equal(result.menuLinks,false);
 });
 
 test("Z toggle persists its draft and preserves other tabs' changes",async()=>{
@@ -628,11 +600,13 @@ test("simultaneous startup migrates once, keeps the original and observes the co
   const first=openRuntime(storage),second=openRuntime(storage);
   await Promise.all([first.ready,second.ready]);
   assert.equal(storage.migrations,1);
-  assert.equal(JSON.parse(first.keyboard()).sendShortcut,"Alt+Enter");
+
+  assert.equal(first.keyboard(),undefined);
   assert.deepEqual(second.attachment(),{pasteTextThreshold:2500,zipAutoMode:false});
   assert.equal((await first.request("patch-settings",{patch:{sendShortcut:"Ctrl+Enter",newlineShortcut:"Shift+Enter",pasteTextThreshold:5000}})).ok,true);
   await storage.flushNotifications();
-  assert.deepEqual(JSON.parse(second.keyboard()),{sendShortcut:"Ctrl+Enter",newlineShortcut:"Shift+Enter"});
+
+  assert.equal(second.keyboard(),undefined);
   assert.deepEqual(second.attachment(),{pasteTextThreshold:5000,zipAutoMode:false});
   const third=openRuntime(storage);
   await third.ready;

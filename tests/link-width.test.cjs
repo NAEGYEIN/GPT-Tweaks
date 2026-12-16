@@ -44,18 +44,17 @@ function openLinks() {
     constructor(value,base){this.href=value.startsWith("https:")?value:base.replace(/\/$/,"")+value;this.protocol="https:";}
   }
   const window={open(...args){opened.push(args);}};
-  const a=source.indexOf("  function applyWideLayout("), b=source.indexOf("  function injectStyles()",a);
   const c=source.indexOf("  function ensureNewChatOverlay()"),d=source.indexOf(" function menuText(",c);
   const e=source.indexOf(" function usableMenuHref("),f=source.indexOf(" function positionMenuOverlay(",e);
-  assert.ok(a>=0&&b>a&&c>=0&&d>c&&e>=0&&f>e);
+  assert.ok(c>=0&&d>c&&e>=0&&f>e);
   const menuStart=source.indexOf("  const MENU_LINKS = ["),menuEnd=source.indexOf("  let currentSurface",menuStart);
   const menuTextStart=source.indexOf(" function menuText("),menuTextEnd=source.indexOf(" function menuCandidates(",menuTextStart);
   const menuLogicStart=source.indexOf(" function isMenuLocation("),menuLogicEnd=source.indexOf("  const SCREEN_TURN_SELECTOR",menuLogicStart);
   const textStart=source.indexOf("  function textOf("),textEnd=source.indexOf("  function debounce(",textStart);
   assert.ok(menuStart>=0&&menuEnd>menuStart&&menuTextStart>=0&&menuTextEnd>menuTextStart&&menuLogicStart>=0&&menuLogicEnd>menuLogicStart&&textStart>=0&&textEnd>textStart);
   const api=new Function("APP","state","isChatSurface","document","getComputedStyle","window","location","URL","performance","NAV_SELECTOR","innerWidth","innerHeight","menuCandidates",
-    "let overlayTarget=null,lastProjectMiddleOpen=null;\n"+source.slice(a,b)+source.slice(c,d)+source.slice(menuStart,menuEnd)+source.slice(textStart,textEnd)+source.slice(menuTextStart,menuTextEnd)+source.slice(menuLogicStart,menuLogicEnd)+
-    "\nreturn {ensureMenuOverlays,applyWideLayout,markProjectChatButton,clearProjectChatButtons,openProjectChatInNewTab,suppressDuplicateProjectAuxClick,bindOverlayGestures:typeof bindOverlayGestures==='function'?bindOverlayGestures:null};")(
+    "let overlayTarget=null,lastProjectMiddleOpen=null;\nfunction dotsNavigationAllowed(){return false;}\n"+source.slice(c,d)+source.slice(menuStart,menuEnd)+source.slice(textStart,textEnd)+source.slice(menuTextStart,menuTextEnd)+source.slice(menuLogicStart,menuLogicEnd)+
+    "\nreturn {ensureMenuOverlays,markProjectChatButton,clearProjectChatButtons,openProjectChatInNewTab,suppressDuplicateProjectAuxClick,bindOverlayGestures:typeof bindOverlayGestures==='function'?bindOverlayGestures:null};")(
     "cgpui",{settings},()=>chat,document,()=>({display:"block",visibility:"visible",opacity:"1"}),window,{origin:"https://chatgpt.com",href:"https://chatgpt.com/"},URL,{now:()=>time},"nav",1200,900,()=>candidates
   );
   function project(draggable){
@@ -128,18 +127,7 @@ test("middle down and auxclick are deduplicated only for the same project destin
   assert.equal(r.api.suppressDuplicateProjectAuxClick(r.gesture(b,{button:1})),false);
 });
 
-test("wide layout is a pure CSS application, not an implicit settings mutation",()=>{
-  const r=openLinks();r.settings.chatMaxWidth=5000;r.api.applyWideLayout();
-  const css=r.styles.get("cgpui-wide-style").textContent;
-  assert.match(css,/max-width: 1200px/);
-  assert.match(css,/@media \(min-width: 768px\)/);
-  assert.match(css,/\[data-message-author-role="user"\] \.user-message-bubble-color/);
-  assert.match(css,/min-inline-size: 50%/);
-  assert.match(css,/max-inline-size: 70%/);
-  assert.doesNotMatch(css,/5000px/);
-  r.settings.wideChat=false;r.api.applyWideLayout();assert.equal(r.styles.size,0);
-  r.settings.wideChat=true;r.setChat(false);r.api.applyWideLayout();assert.equal(r.styles.size,0);
-});
+test("no injected width styling remains", () => assert.doesNotMatch(source, /applyWideLayout|cgpui-wide-style|thread-content-max-width/));
 
 // Same overlay contract for a pinned icon and the portalled explore-menu entry.
 test("Projects menu opens /projects through the existing native-link overlay in both locations",()=>{
@@ -230,37 +218,4 @@ test("Space destination uses the observed suggested-tab URL for every current si
     const middle=r.gesture(link,{type:"auxclick",button:1});link.listeners.auxclick(middle);
     assert.equal(middle.prevented,false);
   }
-});
-
-
-test("browser layout keeps user bubble between half and seventy percent of the thread column", {
-  skip: process.env.RUN_BROWSER_TEST !== "1" && "Run in dedicated Chromium browser gate"
-},async()=>{
-  const {chromium}=require("playwright");
-  const b=await chromium.launch({channel:"chromium",headless:true});
-  try {
-    const p=await b.newPage({viewport:{width:1440,height:700}});
-    const f=openLinks();f.api.applyWideLayout();
-    await p.setContent(`<style>body{margin:0}#thread{width:100%}.native{width:800px;max-width:100%}.row{display:flex;justify-content:flex-end}.user-message-bubble-color{width:max-content}</style>
-    <style>${f.styles.get("cgpui-wide-style").textContent}</style>
-    <main id="thread"><article><div><div class="thread-content-max-width native">
-    <div class="row" data-message-author-role="user"><div id="short" class="user-message-bubble-color">짧은 질문</div></div>
-    <div class="row" data-message-author-role="user"><div id="long" class="user-message-bubble-color">${"길게".repeat(500)}</div></div>
-    <div data-message-author-role="assistant"><span id="assistant" class="user-message-bubble-color">답변</span></div>
-    </div></div></article></main>`);
-    const measure=()=>p.evaluate(()=>{
-      const rect=s=>document.querySelector(s).getBoundingClientRect();
-      return {column:rect(".native").width,short:rect("#short").width,long:rect("#long").width,
-        userAligned: rect("#short").right===rect(".native").right, assistantAligned: rect("#assistant").left===rect(".native").left,
-        overflow:document.documentElement.scrollWidth>innerWidth};
-    });
-    assert.deepEqual(await measure(),{column:1200,short:600,long:840,userAligned:true,assistantAligned:true,overflow:false});
-    await p.setViewportSize({width:769,height:700});
-    const narrow=await measure();
-    assert.equal(narrow.column,769);
-    assert.ok(Math.abs(narrow.short-769*.5)<1 && Math.abs(narrow.long-769*.7)<1);
-    assert.equal(narrow.overflow,false);
-    await p.setViewportSize({width:767,height:700});
-    assert.ok((await measure()).short<100);
-  }finally{await b.close();}
 });

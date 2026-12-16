@@ -1,9 +1,9 @@
 {
   "name": "chatgpt-tweaks",
-  "version": "0.8.0",
+  "version": "0.8.2",
   "private": true,
   "scripts": {
-    "check": "node --check src/content.js && node --check src/zip-worker.js && node --check src/zip-bridge.js && node --check src/vendor-fflate.js && node --check src/tweaks.js && node --check src/keyboard-main.js && node --check popup/popup.js && node --check scripts/build-extension.cjs && node scripts/validate-extension.cjs && node --test tests/*.test.cjs",
+    "check": "node --check src/content.js && node --check src/zip-worker.js && node --check src/zip-bridge.js && node --check src/vendor-fflate.js && node --check src/tweaks.js && node --check popup/popup.js && node --check scripts/build-extension.cjs && node scripts/validate-extension.cjs && node --test tests/*.test.cjs",
     "test": "npm run check",
     "build": "node scripts/build-extension.cjs"
   }

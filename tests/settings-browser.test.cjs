@@ -165,7 +165,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
       assert.equal(record.revision,0);
       // The removed legacy 3000 value migrates as the 1000 default; the original is kept.
       assert.equal(record.settings.pasteTextThreshold,1000);
-      assert.equal(record.settings.sendShortcut,"Alt+Enter");
+      assert.equal(record.settings.sendShortcut,undefined);
       assert.equal(await page.evaluate(()=>localStorage.getItem("cgpui.settings.v1")),legacy);
       assert.equal(await page.evaluate(()=>JSON.parse(document.documentElement.dataset.cgpuiAttachmentSettings).pasteTextThreshold),1000);
     }
@@ -176,7 +176,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
     assert.equal(await send(ids[0],{type:"fixture-hold"}),true);
     const patches=worker.evaluate(ids=>Promise.all([
       chrome.tabs.sendMessage(ids[0],{app:"chatgpt-tweaks",type:"patch-settings",patch:{screenOptimization:false}}),
-      chrome.tabs.sendMessage(ids[1],{app:"chatgpt-tweaks",type:"patch-settings",patch:{wideChat:false}})
+      chrome.tabs.sendMessage(ids[1],{app:"chatgpt-tweaks",type:"patch-settings",patch:{menuLinks:false}})
     ]),ids);
     await b.locator("#cgpui-zip-mode-button").evaluate(button=>button.click());
     let pending=0;
@@ -203,7 +203,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
       const final=await raw(a);
       assert.equal(final.zipAutoMode,false);
       assert.equal(final.screenOptimization,false);
-      assert.equal(final.wideChat,false);
+      assert.equal(final.menuLinks,false);
     } catch (error) {
       throw new Error("Cross-tab final storage mismatch: "+JSON.stringify({
         responses,a:await raw(a),b:await raw(b),
@@ -218,7 +218,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
       const settings=await raw(page);
       assert.equal(settings.zipAutoMode,false);
       assert.equal(settings.screenOptimization,false);
-      assert.equal(settings.wideChat,false);
+      assert.equal(settings.menuLinks,false);
     }
     // Deliver intentionally stale legacy and broadcast payloads after all
     // three writes. Only the committed database record is authoritative.
@@ -231,7 +231,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
     const exported=await request(ids[0],"export-state");
     assert.equal(exported.state.settings.zipAutoMode,false);
     assert.equal(exported.state.settings.screenOptimization,false);
-    assert.equal(exported.state.settings.wideChat,false);
+    assert.equal(exported.state.settings.menuLinks,false);
     const changed=await request(ids[1],"patch-settings",{patch:{pasteTextThreshold:5000,sendShortcut:"Alt+Enter"}});
     assert.equal(changed.ok,true);
     // Verify actual published consumer snapshots without reloading either tab.
@@ -239,7 +239,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
       await page.waitForFunction(()=>{
         const root=document.documentElement.dataset;
         return JSON.parse(root.cgpuiAttachmentSettings||"null")?.pasteTextThreshold===5000 &&
-          JSON.parse(root.cgpuiKeyboardSettings||"null")?.sendShortcut==="Alt+Enter";
+          root.cgpuiKeyboardSettings===undefined;
       },null,{timeout:8000,polling:50});
       assert.equal(await page.evaluate(()=>localStorage.getItem("cgpui.settings.v1")),legacy);
     }
@@ -247,7 +247,7 @@ test("isolated extension tabs migrate once and serialize popup patches and Z tog
     await b.reload({waitUntil:"domcontentloaded"});
     await b.waitForFunction(()=>JSON.parse(document.documentElement.dataset.cgpuiAttachmentSettings||"null")?.pasteTextThreshold===5000,
       null,{timeout:8000,polling:50});
-    assert.equal((await raw(b)).wideChat,false);
+    assert.equal((await raw(b)).menuLinks,false);
     assert.equal((await raw(b)).screenOptimization,false);
     assert.equal((await raw(b)).zipAutoMode,false);
     assert.equal(await b.evaluate(()=>localStorage.getItem("cgpui.settings.v1")),legacy);

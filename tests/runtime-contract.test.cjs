@@ -8,7 +8,6 @@ const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 const tweaks = read("src/tweaks.js");
 const content = read("src/content.js");
-const keyboard = read("src/keyboard-main.js");
 const popupHtml = read("popup/popup.html");
 const popupJs = read("popup/popup.js");
 const build = read("scripts/build-extension.cjs");
@@ -16,9 +15,9 @@ const manifest = JSON.parse(read("manifest.json"));
 const pkg = JSON.parse(read("package.json"));
 
 test("runtime and build metadata stay aligned", () => {
-  assert.equal(manifest.version, "0.8.0");
+  assert.equal(manifest.version, "0.8.2");
   assert.equal(pkg.version, manifest.version);
-  assert.match(tweaks, /const VERSION = '0\.8\.0'/);
+  assert.match(tweaks, /const VERSION = '0\.8\.2'/);
   assert.match(build, /dist", "extension"/);
   assert.match(build, /path\.join\(root, "store", "assets"\)/);
   assert.doesNotMatch(build, /cws|release/i);
@@ -59,11 +58,10 @@ test("attachment delivery is one-shot and bound to the receiving composer", () =
   ]) assert.equal(content.includes(removed), false, "attachment fallback remains: " + removed);
 });
 
-test("keyboard interception runs only on explicitly detected Chat", () => {
-  assert.match(keyboard, /function isChatSurface\(\)/);
-  assert.match(keyboard, /dataset\?\.cgpuiSurface === 'chat'/);
-  assert.match(keyboard, /!isChatSurface\(\)/);
-  assert.doesNotMatch(keyboard, /explicitWorkSurface|Composer mode|\/work/);
+test("removed send and newline interception is not loaded", () => {
+  assert.ok(!fs.existsSync(path.join(root, "src/keyboard-main.js")));
+  assert.doesNotMatch(JSON.stringify(manifest.content_scripts), /keyboard-main|MAIN/);
+  assert.doesNotMatch(tweaks, /cgpuiKeyboardSettings|cgpui-keyboard-settings/);
 });
 
 test("current toolbar, manual model switch and incremental rendering remain", () => {
@@ -90,9 +88,7 @@ test("settings have one transactional authority and consumers do not fall back t
   assert.match(tweaks,/record\.revision <= settingsRevision/);
   assert.doesNotMatch(tweaks,/localStorage\.(?:setItem|removeItem|clear)\(/);
   assert.doesNotMatch(content,/localStorage/);
-  assert.doesNotMatch(keyboard,/localStorage/);
   assert.match(content,/cgpuiAttachmentSettings/);
-  assert.match(keyboard,/cgpuiKeyboardSettings/);
 });
 
 test("surface detection has no default-Chat escape hatch or unused transition metadata",()=>{

@@ -2,17 +2,15 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.2';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
   const TEXT_PASTE_THRESHOLD_VALUES = [1000, 2500, 5000];
   const DEFAULTS = {
     settings: {
-      newChatLink: true, menuLinks: true, wideChat: true,
+      newChatLink: true, menuLinks: true,
       pasteTextThreshold: 1000,
-      sendShortcut: 'Ctrl+Enter',
-      newlineShortcut: 'Enter',
       screenOptimization: true,
       zipAutoMode: true,
     },
@@ -56,49 +54,18 @@
   }
 
 
-  function publishKeyboardSettings() {
+  function publishAttachmentSettings() {
     if (!document.documentElement) return;
-    const value = JSON.stringify({
-      sendShortcut: state.settings?.sendShortcut || '',
-      newlineShortcut: state.settings?.newlineShortcut || '',
-    });
-    if (document.documentElement.dataset.cgpuiKeyboardSettings !== value) {
-      document.documentElement.dataset.cgpuiKeyboardSettings = value;
-    }
     document.documentElement.dataset.cgpuiAttachmentSettings = JSON.stringify({
       pasteTextThreshold: state.settings.pasteTextThreshold,
       zipAutoMode: state.settings.zipAutoMode,
     });
-    document.dispatchEvent(new Event('cgpui-keyboard-settings'));
   }
 
   // Clipboard handling is extension-native in src/content.js. Keep a single paste path.
 
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
 
-  // The popup's capture rules must also hold for imported, stored and shared
-  // values. Invalid explicit bindings fail closed; missing values use defaults.
-  function safeShortcut(value) {
-    if (typeof value !== 'string' || !value) return '';
-    const match = /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Meta\+)?(.+)$/.exec(value);
-    if (!match) return '';
-    const key = match[5];
-    if (['Control','Shift','Alt','Meta','OS','AltGraph','Dead','Process','Unidentified'].includes(key)) return '';
-    const character = [...key].length === 1 || key === 'Space';
-    if (!character && !/^[A-Za-z][A-Za-z0-9]*$/.test(key)) return '';
-    if (character && !match[1] && !match[2] && !match[4]) return '';
-    if (/\s/.test(key)) return '';
-    return value;
-  }
-
-  function normalizeShortcutPair(settings) {
-    settings.sendShortcut = safeShortcut(settings.sendShortcut);
-    settings.newlineShortcut = safeShortcut(settings.newlineShortcut);
-    if (settings.sendShortcut && settings.sendShortcut === settings.newlineShortcut) {
-      settings.sendShortcut = settings.newlineShortcut = '';
-    }
-    return settings;
-  }
 
   function normalizeSlice(name, value) {
      const result = clone(DEFAULTS[name]);
@@ -116,9 +83,6 @@
       } else if (Number.isFinite(Number(value[key]))) {
         result[key] = Number(value[key]);
       }
-    }
-    if (name === 'settings') {
-      normalizeShortcutPair(result);
     }
     return result;
   }
@@ -208,7 +172,7 @@
     if (record.revision <= settingsRevision) return false;
     settingsRevision = record.revision;
     state = {settings: record.settings};
-    publishKeyboardSettings();
+    publishAttachmentSettings();
     return true;
   }
 
@@ -463,7 +427,24 @@
     return surfaceFromControl(el);
   }
 
+  function dotsNavigationAllowed() {
+    return /^\/dots(?:\/[^/]+)?\/?$/.test(location.pathname);
+  }
+
+  function dotsAuthoritativeHref(node) {
+    const button = node?.closest?.('button[data-href], [role="button"][data-href]');
+    if (!button || isOwnedNode(button) || node?.closest?.('a[href]') || button.closest('a[href]') ||
+        !button.closest(NAV_SELECTOR) || button.closest('form,[contenteditable="true"]')) return null;
+    const raw = button.getAttribute('data-href')?.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('?')) return null;
+    try {
+      const url = new URL(raw, location.href);
+      return url.origin === location.origin && url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+  }
+
   function findNewChatAuto() {
+    if (dotsNavigationAllowed()) return null;
     let best = null, bestScore = 0;
     for (const el of document.querySelectorAll('a, button, [role="button"]')) {
       // Reject ineligible controls before any layout or text read. Measuring
@@ -1277,68 +1258,6 @@
     }, 220);
   }
 
-  function applyWideLayout() {
-    let s = document.getElementById(`${APP}-wide-style`);
-    if (!isChatSurface() || !state.settings.wideChat) {
-      s?.remove();
-      return;
-    }
-    if (!s) {
-      s = document.createElement('style');
-      s.id = `${APP}-wide-style`;
-      (document.head || document.documentElement).appendChild(s);
-    }
-
-    const css = `
-      @media (min-width: 768px) {
-        /* Responsive layout with a ceiling.
-           ChatGPT's own inner padding/margins are preserved; this script no longer
-           forces a separate left gutter. The column grows fluidly until the
-           1200px ceiling, then the capped column stays centered. */
-
-        #thread article > div > [class*="thread-content-max-width"],
-        #thread [class*="thread-body-max-width"],
-        #thread-bottom-container [class*="thread-content-max-width"],
-        #thread-bottom-container [class*="thread-body-max-width"],
-        main > div[role="presentation"] > section > div > div > [class*="thread-content-max-width"],
-        main [class*="thread-body-max-width"] {
-          --thread-content-max-width: min(100cqi, 1200px) !important;
-          --thread-body-max-width: min(100cqi, 1200px) !important;
-          --thread-content-width: min(100cqi, 1200px) !important;
-          width: min(100%, 1200px) !important;
-          max-width: 1200px !important;
-          /* Fill the available main pane while narrow; once the ceiling is
-             reached, center the whole conversation column instead of pinning
-             it to the left. */
-          margin-inline-start: auto !important;
-          margin-inline-end: auto !important;
-        }
-
-        #thread > div,
-        #thread-bottom-container > div,
-        #thread-bottom-container #thread-bottom > div {
-          --thread-content-max-width: min(100cqi, 1200px) !important;
-          --thread-body-max-width: min(100cqi, 1200px) !important;
-        }
-
-        /* Size only the rendered user bubble, not the turn, attachments or editor. */
-        #thread [data-message-author-role="user"] .user-message-bubble-color {
-          box-sizing: border-box;
-          min-inline-size: 50% !important;
-          max-inline-size: 70% !important;
-          overflow-wrap: anywhere;
-        }
-
-        #thread table,
-        #thread [class*="tableContainer"],
-        #thread [class*="tableWrapper"] {
-          max-width: 100% !important;
-        }
-      }
-    `;
-    if (s.textContent !== css) s.textContent = css;
-  }
-
   function injectStyles() {
     if (document.getElementById(`${APP}-style`)) return;
     const s = document.createElement('style');
@@ -1553,6 +1472,7 @@
 
 
   function openProjectChatInNewTab(event, gesture = 'modifier-click') {
+    if (dotsNavigationAllowed()) return false;
     if (!isChatSurface() || !state.settings.newChatLink) return false;
     const button = projectButtonForPointerTarget(event.target);
     const href = button ? projectHrefFromRow(projectRowFor(button)) : null;
@@ -1689,7 +1609,7 @@
 
  function positionMenuOverlay(item) {
    const {overlay, target, entry} = item;
-   if (!isChatSurface() || !state.settings.menuLinks || !target?.isConnected || usableMenuHref(target)) {
+   if (dotsNavigationAllowed() || !isChatSurface() || !state.settings.menuLinks || !target?.isConnected || usableMenuHref(target)) {
      hideOverlay(overlay);
      return;
    }
@@ -1706,7 +1626,7 @@
  }
 
  function ensureMenuOverlays() {
-   if (!isChatSurface() || !state.settings.menuLinks) {
+   if (dotsNavigationAllowed() || !isChatSurface() || !state.settings.menuLinks) {
      for (const item of menuOverlays.values()) { item.target = null; hideOverlay(item.overlay); }
      return;
    }
@@ -2136,7 +2056,6 @@
       return;
     }
     injectStyles();
-    applyWideLayout();
     ensureLinkOverlays();
     ensureComposerControls();
     syncScreenOptimization();
@@ -2235,7 +2154,7 @@
   function startEarly() {
     settingsReady = Promise.resolve().then(setupCrossTabSync);
     void settingsReady.then(() => {
-      publishKeyboardSettings();
+      publishAttachmentSettings();
       refreshSurface();
     }).catch(error => console.warn('[ChatGPT Tweaks] settings initialization failed', error));
   }
@@ -2243,7 +2162,7 @@
   async function start() {
     try { await settingsReady; } catch { return; }
     runtimeStarted = true;
-    publishKeyboardSettings();
+    publishAttachmentSettings();
     refreshSurface();
     if (currentSurface === 'unknown') scheduleSurfaceSettle();
     applyAll();
@@ -2304,6 +2223,15 @@
     }, true);
     document.addEventListener('auxclick', e => {
       if (e.button !== 1) return;
+      if (dotsNavigationAllowed()) {
+        if (e.defaultPrevented || (!state.settings.menuLinks && !state.settings.newChatLink)) return;
+        const href = dotsAuthoritativeHref(e.target);
+        if (!href) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.open(href, '_blank', 'noopener');
+        return;
+      }
       if (suppressDuplicateProjectAuxClick(e)) return;
       openProjectChatInNewTab(e, 'middle-aux');
     }, true);

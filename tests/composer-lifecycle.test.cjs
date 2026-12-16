@@ -155,7 +155,6 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
     await assertControlsAttached(project);
     assert.equal(await project.locator("#source-editor").getAttribute("data-cgpui-project-editor"),null);
     await project.addScriptTag({content:fs.readFileSync(path.join(root,"src","content.js"),"utf8")});
-    await project.addScriptTag({content:fs.readFileSync(path.join(root,"src","keyboard-main.js"),"utf8")});
     // Exercise real browser events on the synthetic project shell without a
     // ChatGPT account or network submission.
     const projectResult=await project.evaluate(async()=>{
@@ -193,8 +192,8 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
     assert.equal(projectResult.unrelatedSend,false);
     assert.equal(projectResult.unrelatedDrop,false);
     assert.equal(projectResult.ownedPaste,true);
-    assert.equal(projectResult.ownedSend,true);
-    assert.equal(projectResult.sends,1);
+    assert.equal(projectResult.ownedSend,false);
+    assert.equal(projectResult.sends,0);
     assert.deepEqual(projectResult.delivered,[projectResult.text]);
     await project.evaluate(()=>window.routeAndReplace("/g/g-p-demo/project"));
     await assertControlsAttached(project);
@@ -248,7 +247,6 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
     assert.equal(await nativeProject.locator("form[data-chatgpt-composer][data-cgpui-project-composer='1']").count(),1);
     assert.equal(await nativeProject.locator("form[data-cgpui-project-composer='1'] input[type='file']").count(),4);
     await nativeProject.addScriptTag({content:fs.readFileSync(path.join(root,"src","content.js"),"utf8")});
-    await nativeProject.addScriptTag({content:fs.readFileSync(path.join(root,"src","keyboard-main.js"),"utf8")});
     const nativeResult=await nativeProject.evaluate(async()=>{
       const editor=document.querySelector("[data-cgpui-project-editor='1']");
       const form=editor.closest("form");
@@ -273,10 +271,10 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
       return {newline:enter.defaultPrevented,sendsAfterEnter,send:ctrlEnter.defaultPrevented,sends,
         intercepted:paste.defaultPrevented,delivered:await Promise.all(delivered),text};
     });
-    assert.equal(nativeResult.newline,true);
+    assert.equal(nativeResult.newline,false);
     assert.equal(nativeResult.sendsAfterEnter,0);
-    assert.equal(nativeResult.send,true);
-    assert.equal(nativeResult.sends,1);
+    assert.equal(nativeResult.send,false);
+    assert.equal(nativeResult.sends,0);
     assert.equal(nativeResult.intercepted,true);
     assert.deepEqual(nativeResult.delivered,[nativeResult.text]);
     await nativeProject.close();

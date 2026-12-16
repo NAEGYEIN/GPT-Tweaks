@@ -196,12 +196,12 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
     await exploreProjectsOverlay.waitFor({state:"detached"});
     assert.equal(await projectsOverlay.isVisible(),true);
     assert.equal(await page.locator("#fixture-project").getAttribute("draggable"),"true");
-    await page.evaluate(()=>window.setLinkSettings({newChatLink:false,menuLinks:false,wideChat:false}));
+    await page.evaluate(()=>window.setLinkSettings({newChatLink:false,menuLinks:false}));
     assert.equal(await page.locator("#fixture-project").getAttribute("draggable"),"false");
     assert.equal(await page.locator("#cgpui-menu-overlay-library").isVisible(),false);
     assert.equal(await page.locator("#cgpui-wide-style").count(),0);
-    await page.evaluate(()=>window.setLinkSettings({newChatLink:true,menuLinks:true,wideChat:true,chatMaxWidth:1800}));
-    assert.match(await page.locator("#cgpui-wide-style").textContent(),/1200px/);
+    await page.evaluate(()=>window.setLinkSettings({newChatLink:true,menuLinks:true}));
+    assert.equal(await page.locator("#cgpui-wide-style").count(),0);
 
     // Reapplying settings must not measure conversation actions that cannot be
     // the global New chat control. Layout reads can force historical rendering.
@@ -218,7 +218,7 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
         buttons.push(button);
       }
       try {
-        await window.setLinkSettings({wideChat:false});
+        await window.setLinkSettings({screenOptimization:false});
         return reads;
       } finally {
         buttons.forEach(button=>button.remove());
