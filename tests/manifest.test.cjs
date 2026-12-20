@@ -9,7 +9,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "u
 test("ChatGPT Tweaks manifest remains narrowly scoped", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "ChatGPT Tweaks");
-  assert.equal(manifest.version, "0.8.4");
+  assert.equal(manifest.version, "0.8.5");
   assert.equal(manifest.permissions, undefined);
   assert.deepEqual(manifest.host_permissions, ["https://chatgpt.com/*"]);
   assert.equal(manifest.action.default_popup, "popup/popup.html");

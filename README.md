@@ -5,7 +5,7 @@
 
 긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장 프로그램입니다.
 
-**[⬇️ v0.8.4 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.8.4/GPT-Tweaks-v0.8.4.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.8.4) · [MIT](LICENSE)
+**[⬇️ v0.8.5 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.8.5/GPT-Tweaks-v0.8.5.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.8.5) · [MIT](LICENSE)
 
 ## 뭐가 편해지나요?
 
@@ -20,7 +20,7 @@
 
 ## 설치
 
-1. 위의 **v0.8.4 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.8.4.zip`을 받으세요.
+1. 위의 **v0.8.5 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.8.5.zip`을 받으세요.
 2. Chrome은 `chrome://extensions`, Brave는 `brave://extensions`에서 **개발자 모드**를 켭니다.
 3. **압축해제된 확장 프로그램을 로드**를 눌러 `manifest.json`이 있는 폴더를 고르고, ChatGPT 탭을 새로고침합니다.
 
@@ -28,7 +28,7 @@
 
 - 사이트 접근 권한은 `https://chatgpt.com/*`에 한정됩니다. 첨부는 ChatGPT의 기본 업로드 경로로 전달합니다.
 - ChatGPT 화면에 따라 동작이 다를 수 있어요. 공개판에서는 Dots의 TXT·이미지 첨부 최적화가 일부 적용되지 않습니다.
-- 닷츠 화면의 확인된 기본 대화 목록에서만 과거 메시지를 처리합니다. 닷츠가 이미 처리를 생략한 메시지, 입력창, 답글과 활동 패널에는 적용하지 않습니다. 확장 팝업의 진단에서 현재 상태를 확인할 수 있습니다.
+- 닷츠 창 영역이 여러 개여도 기본 대화 목록이 하나로 확인될 때만 화면 밖 과거 메시지를 처리합니다. 실제 대화 목록이 둘 이상이면 적용하지 않습니다. 닷츠가 이미 처리를 생략한 메시지, 입력창, 답글과 활동 패널에는 적용하지 않습니다. 확장 팝업의 진단에서 현재 상태를 확인할 수 있습니다.
 - OpenAI와 제휴하지 않은 독립 프로젝트입니다. 광고 차단 확장 프로그램은 아닙니다.
 
 ## 개발 · 라이선스

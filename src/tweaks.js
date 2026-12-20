@@ -2,7 +2,7 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.8.4';
+  const VERSION = '0.8.5';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -1704,30 +1704,71 @@
     return typeof location !== 'undefined' && /^\/dots\/[^/]+\/?$/.test(location.pathname);
   }
 
-  function dotsHistoryRoot(report = null) {
-    const shells = document.querySelectorAll(DOTS_SHELL);
-    if (shells.length !== 1) {
-      if (report) report.reason = shells.length ? 'multiple-shells' : 'no-shell';
+  const DOTS_GROUP = '[role="group"][aria-label]';
+  let dotsDiscovery = null;
+  let dotsDiscoveryShells = [];
+
+  function dotsHistoryRoot(report = null, shells = document.querySelectorAll(DOTS_SHELL)) {
+    if (!shells.length) {
+      if (report) report.reason = 'no-shell';
       return null;
     }
-    const groups = [...shells[0].querySelectorAll('[role="group"][aria-label]')]
-      .filter(group => /^(?:대화|conversation)$/i.test(group.getAttribute('aria-label') || '') &&
-        !group.closest(DOTS_UNSAFE));
-    const candidates = [];
+    const groups = new Set();
+    for (const shell of shells) {
+      for (const group of shell.querySelectorAll(DOTS_GROUP)) {
+        if (/^(?:대화|conversation)$/i.test(group.getAttribute('aria-label') || '') &&
+            !group.closest(DOTS_UNSAFE) && !group.closest(DOTS_ROW)) groups.add(group);
+      }
+    }
+    const candidates = new Set();
     for (const group of groups) {
       if (group.matches?.(DOTS_SCROLL)) {
-        for (const list of group.children) if (list.matches(DOTS_LIST)) candidates.push(list);
-      } else candidates.push(group);
+        for (const list of group.children) {
+          if (list.matches(DOTS_LIST) && !list.closest(DOTS_UNSAFE)) candidates.add(list);
+        }
+      } else candidates.add(group);
     }
-    const matches = candidates.filter(group => {
+    const matches = [...candidates].filter(group => {
       // Stop once the minimum evidence is present; no per-message layout reads.
       let n = 0; const selector = dotsTurnSelector(group);
       for (const child of group.children) if (child.matches(selector) && ++n >= 3) return true;
       return false;
     });
     if (report) report.reason = matches.length > 1 ? 'multiple-histories' :
-      matches.length ? 'known-history' : groups.length ? 'no-messages' : 'no-group';
+      matches.length ? 'known-history' : groups.size ? 'no-messages' : 'no-group';
     return matches.length === 1 ? matches[0] : null;
+  }
+
+  function stopDotsDiscovery() {
+    dotsDiscovery?.disconnect(); dotsDiscovery = null;
+    dotsDiscoveryShells = [];
+  }
+
+  function watchDotsDiscovery(shells) {
+    // Do not observe the document or the site-wide controls. Reuse one observer
+    // for existing Dots shell boundaries and ignore messages/composers here.
+    const outer = [...shells].filter(shell => !shell.parentElement?.closest(DOTS_SHELL));
+    if (outer.length === dotsDiscoveryShells.length &&
+        outer.every((shell, i) => shell === dotsDiscoveryShells[i])) return;
+    stopDotsDiscovery();
+    if (!outer.length) return;
+    dotsDiscoveryShells = outer;
+    const shape = [DOTS_SCROLL,DOTS_LIST,DOTS_SHELL,DOTS_GROUP].join(',');
+    dotsDiscovery = new MutationObserver(mutations => {
+      if (!screenCanRun()) return;
+      for (const m of mutations) {
+        const host = m.target;
+        if (screenOptimizationThread?.contains(host) || host.closest(DOTS_UNSAFE + ',' + DOTS_ROW)) continue;
+        const structural = m.type === 'attributes'
+          ? host.matches(DOTS_GROUP + ',.messages-scroll,.message-list') ||
+            (m.attributeName === 'role' && m.oldValue === 'group')
+          : host.matches(DOTS_LIST + ',' + DOTS_GROUP) ||
+            nodesContainSelector([...m.addedNodes,...m.removedNodes],shape);
+        if (structural) { ensureScreenOptimizationObserver(); break; }
+      }
+    });
+    for (const shell of outer) dotsDiscovery.observe(shell, {childList:true, subtree:true, attributes:true,
+      attributeOldValue:true,attributeFilter:['role','aria-label','data-role','data-keyboard-replies']});
   }
 
   // Existing popup diagnostic only: coarse reasons, never conversation text,
@@ -2014,8 +2055,13 @@
   }
 
   function ensureScreenOptimizationObserver() {
-    const thread = screenOptimizationEnabled() && !screenOptimizationSuspended &&
-      document.visibilityState === 'visible' ? screenHistoryRoot() : null;
+    const active = screenOptimizationEnabled() && !screenOptimizationSuspended &&
+      document.visibilityState === 'visible';
+    const dots = active && isDotsScreenRoute();
+    const shells = dots ? document.querySelectorAll(DOTS_SHELL) : [];
+    if (dots) watchDotsDiscovery(shells);
+    else stopDotsDiscovery();
+    const thread = !active ? null : dots ? dotsHistoryRoot(null, shells) : screenHistoryRoot();
     if (thread && thread === screenOptimizationThread && screenOptimizationObserver) return;
     dotsIdentity?.disconnect(); dotsIdentity = null;
     screenOptimizationObserver?.disconnect();
@@ -2071,6 +2117,7 @@
       screenOptimizationSuspended = selectionTouchesThread();
     }
     if (!enabled || screenOptimizationSuspended) {
+      stopDotsDiscovery();
       dotsIdentity?.disconnect(); dotsIdentity = null;
       screenOptimizationObserver?.disconnect();
       screenOptimizationObserver = null;
@@ -2080,6 +2127,7 @@
       return;
     }
     if (document.visibilityState !== 'visible') {
+      stopDotsDiscovery();
       clearTimeout(screenOptimizationTimer);
       screenOptimizationTimer = 0;
       dotsIdentity?.disconnect(); dotsIdentity = null;

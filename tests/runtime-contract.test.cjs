@@ -15,9 +15,9 @@ const manifest = JSON.parse(read("manifest.json"));
 const pkg = JSON.parse(read("package.json"));
 
 test("runtime and build metadata stay aligned", () => {
-  assert.equal(manifest.version, "0.8.4");
+  assert.equal(manifest.version, "0.8.5");
   assert.equal(pkg.version, manifest.version);
-  assert.match(tweaks, /const VERSION = '0\.8\.4'/);
+  assert.match(tweaks, /const VERSION = '0\.8\.5'/);
   assert.match(build, /dist", "extension"/);
   assert.match(build, /path\.join\(root, "store", "assets"\)/);
   assert.doesNotMatch(build, /cws|release/i);

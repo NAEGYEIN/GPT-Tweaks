@@ -97,9 +97,13 @@ test('Dots discovery rejects invalid routes, ambiguous roots, and activity/reply
   landmarks=[candidate({children:[role,role]})];
   assert.deepEqual(report(),{reason:'no-messages'});
   assert.equal(api.screenHistoryRoot(),null);
-  doc.shells=[shell,shell];
+  landmarks=[main];
+  doc.shells=[shell,{querySelectorAll:()=>[]},shell];
+  assert.equal(api.screenHistoryRoot(),main);
+  assert.deepEqual(report(true,false,main),{reason:'unmarked'});
+  doc.shells=[shell,{querySelectorAll:()=>[candidate()]}];
   assert.equal(api.screenHistoryRoot(),null);
-  assert.deepEqual(report(),{reason:'multiple-shells'});
+  assert.deepEqual(report(),{reason:'multiple-histories'});
   url.pathname='/project/example';
   assert.equal(api.screenSupportedSurface(),false);
 });
@@ -118,9 +122,10 @@ test('observed Dots adapter preserves visible, site-skipped, newest and sidebar 
     const row = (id,attr='') => '<article class="message-row" id="'+id+'" data-message-id="fixture" '+attr+'>sample</article>';
     await page.route('https://fixture.invalid/**', r=>r.fulfill({contentType:'text/html; charset=utf-8',body:
       '<style>.messages-scroll{height:180px;overflow-y:auto}article{height:240px}</style>'+
-      '<main class="messaging-root messaging-embedded"><div role="group" aria-label="대화" data-role="messages-scroll" class="messages-scroll">'+
+      '<main class="messaging-root messaging-embedded"><div class="messaging-root messaging-embedded"><div role="group" aria-label="대화" data-role="messages-scroll" class="messages-scroll">'+
       '<div class="message-list" data-keyboard-replies>'+row('visible')+'<div>divider</div>'+row('native','data-message-render-skipped')+
-      row('off')+row('newest')+'</div></div><footer class="conversation-footer"><div id="editor" contenteditable="true"></div></footer></main>'+
+      row('off')+row('newest')+'</div></div><footer class="conversation-footer"><div id="editor" contenteditable="true"></div></footer></div></main>'+
+      '<div id="alternate" class="messaging-root messaging-embedded"></div>'+
       '<aside>'+row('activity')+'</aside>'}));
     await page.goto('https://fixture.invalid/dots/fixture');
     const geometry = () => page.evaluate(()=>[document.querySelector('.messages-scroll').scrollHeight,
@@ -130,6 +135,17 @@ test('observed Dots adapter preserves visible, site-skipped, newest and sidebar 
     await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, isChatSurface=()=>false;'+part+
       'window.fixture={state,syncScreenOptimization,dotsOptimizationReport};syncScreenOptimization();})()'});
     const cv = (id,v) => page.waitForFunction(([id,v])=>getComputedStyle(document.getElementById(id)).contentVisibility===v,[id,v]);
+    await cv('off','auto');
+    assert.deepEqual(await geometry(),before);
+    assert.equal(await page.locator('[data-cgpui-dots-history]').count(),1);
+    await page.locator('#alternate').evaluate(alt=>{
+      const clone = document.querySelector('.messages-scroll').cloneNode(true);
+      for (const node of clone.querySelectorAll('[id]')) node.removeAttribute('id');
+      alt.append(clone);
+    });
+    await page.waitForFunction(()=>fixture.dotsOptimizationReport().reason==='multiple-histories' &&
+      !document.querySelector('main [data-cgpui-dots-history],main [data-cgpui-screen-optimized]'));
+    await page.locator('#alternate').evaluate(alt=>alt.replaceChildren());
     await cv('off','auto');
     assert.deepEqual(await geometry(),before);
     for(const id of ['visible','native','newest','activity','editor']) await cv(id,'visible');
