@@ -2,7 +2,7 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.8.2';
+  const VERSION = '0.8.3';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -1681,12 +1681,41 @@
   let screenUsesNamedTurns = true;
   let screenOptimizationDirty = true;
 
+  // Dots is not a Chat surface. Only use a uniquely recognizable main
+  // history; never infer a turn from arbitrary descendants or visible text.
+  const DOTS_SHELL = '.messaging-root.messaging-embedded';
+  const DOTS_TURN = '[role="document"]';
+  const DOTS_UNSAFE = '.conversation-footer,.reply-chain-host,.reply-chain-panel,.composer-wrap,[role="dialog"],[role="complementary"],aside';
+  const DOTS_ROOT_MARKER = 'data-cgpui-dots-history';
+  function isDotsScreenRoute() {
+    return typeof location !== 'undefined' && /^\/dots\/[^/]+\/?$/.test(location.pathname);
+  }
+
+  function dotsHistoryRoot() {
+    const shells = document.querySelectorAll(DOTS_SHELL);
+    if (shells.length !== 1) return null;
+    const matches = [...shells[0].querySelectorAll('[role="group"][aria-label]')]
+      .filter(group => /^(?:대화|conversation)$/i.test(group.getAttribute('aria-label') || '') &&
+        !group.closest(DOTS_UNSAFE) &&
+        [...group.children].filter(child => child.matches(DOTS_TURN)).length >= 3);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function screenHistoryRoot() {
+    if (isDotsScreenRoute()) return dotsHistoryRoot();
+    return isChatSurface() ? document.querySelector('#thread') : null;
+  }
+
+  function screenSupportedSurface() {
+    return isDotsScreenRoute() || isChatSurface();
+  }
+
   function screenOptimizationEnabled() {
     return state.settings.screenOptimization !== false;
   }
 
   function screenCanRun() {
-    return isChatSurface() && screenOptimizationEnabled() &&
+    return screenSupportedSurface() && screenOptimizationEnabled() &&
       !screenOptimizationSuspended && document.visibilityState === 'visible';
   }
 
@@ -1697,8 +1726,10 @@
     // Let the browser remember its last rendered block size, rather than
     // synchronously measuring every historical message. Keep the existing
     // 240px initial estimate, and do not force an intrinsic inline width.
+    const safeTurn = '[' + SCREEN_MARKER + '="1"]:not(:focus-within):not(:has([open],[aria-expanded="true"],[data-state="open"])):not([' + SCREEN_MEDIA_MARKER + '="1"])';
     style.textContent = '@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 240px) and selector(:has(*)) {' +
-      '#thread [' + SCREEN_MARKER + '="1"]:not(:focus-within):not(:has([open],[aria-expanded="true"],[data-state="open"])):not([' + SCREEN_MEDIA_MARKER + '="1"]){' +
+      '#thread ' + safeTurn + ',[' + DOTS_ROOT_MARKER + '="1"] > ' + safeTurn +
+      ':not(:is(' + DOTS_UNSAFE + ')):not(:has(' + DOTS_UNSAFE + ',[contenteditable="true"],video,audio)){' +
       'content-visibility:auto;contain-intrinsic-block-size:auto 240px;}' +
       '}';
     (document.head || document.documentElement).appendChild(style);
@@ -1706,6 +1737,9 @@
 
   function conversationTurns(thread = screenOptimizationThread) {
     if (!thread) return [];
+    if (isDotsScreenRoute()) {
+      return [...thread.children].filter(turn => turn.matches(DOTS_TURN));
+    }
     const named = [...thread.querySelectorAll(SCREEN_TURN_SELECTOR)];
     screenUsesNamedTurns = named.length > 0;
     if (screenUsesNamedTurns) return named.filter(turn => !turn.parentElement?.closest(SCREEN_TURN_SELECTOR));
@@ -1749,7 +1783,8 @@
   function applyScreenOptimization() {
     screenOptimizationTimer = 0;
     if (!screenCanRun()) return;
-    if (!screenOptimizationThread?.isConnected) {
+    if (!screenOptimizationThread?.isConnected ||
+        (isDotsScreenRoute() && screenHistoryRoot() !== screenOptimizationThread)) {
       ensureScreenOptimizationObserver();
       return;
     }
@@ -1759,7 +1794,14 @@
     for (const turn of screenOptimizationTurns) {
       if (!historical.has(turn)) clearOptimizedTurn(turn);
     }
-    for (const turn of historical) optimizeConversationTurn(turn);
+    for (const turn of historical) {
+      if (isDotsScreenRoute() && (turn.matches(DOTS_UNSAFE) ||
+          turn.querySelector(DOTS_UNSAFE + ',[contenteditable="true"],video,audio'))) {
+        clearOptimizedTurn(turn);
+        continue;
+      }
+      optimizeConversationTurn(turn);
+    }
     screenOptimizationDirty = false;
     ensureScreenOptimizationStyle();
   }
@@ -1772,12 +1814,13 @@
 
   function mutationTurnHost(mutation) {
     const host = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-    const turn = host?.closest?.(screenUsesNamedTurns ? SCREEN_TURN_SELECTOR : 'article');
+    const selector = isDotsScreenRoute() ? DOTS_TURN : screenUsesNamedTurns ? SCREEN_TURN_SELECTOR : 'article';
+    const turn = host?.closest?.(selector);
     if (!turn) return null;
     // A nested content article is part of its outer conversation turn.
     for (let parent = turn; parent && screenOptimizationThread?.contains(parent);) {
       if (parent === screenOptimizationLastTurn || screenOptimizationTurns.has(parent)) return parent;
-      parent = parent.parentElement?.closest(screenUsesNamedTurns ? SCREEN_TURN_SELECTOR : 'article');
+      parent = parent.parentElement?.closest(selector);
     }
     return null;
   }
@@ -1799,7 +1842,18 @@
       ensureScreenOptimizationObserver();
       return;
     }
+    if (isDotsScreenRoute() && mutations.some(mutation =>
+        mutation.target === screenOptimizationThread || !screenOptimizationThread.contains(mutation.target))) {
+      scheduleScreenOptimization(0);
+      return;
+    }
     for (const mutation of mutations) {
+      if (isDotsScreenRoute() && mutation.type === 'childList' &&
+          nodesContainSelector([...mutation.addedNodes, ...mutation.removedNodes],
+            DOTS_UNSAFE + ',[contenteditable="true"],video,audio')) {
+        scheduleScreenOptimization(0);
+        continue;
+      }
       if (mutation.type !== 'childList' || !screenOptimizationThread.contains(mutation.target)) continue;
       const turn = mutationTurnHost(mutation);
       if (turn) {
@@ -1819,18 +1873,22 @@
   }
 
   function ensureScreenOptimizationObserver() {
-    const thread = isChatSurface() && screenOptimizationEnabled() && !screenOptimizationSuspended &&
-      document.visibilityState === 'visible' ? document.querySelector('#thread') : null;
+    const thread = screenOptimizationEnabled() && !screenOptimizationSuspended &&
+      document.visibilityState === 'visible' ? screenHistoryRoot() : null;
     if (thread && thread === screenOptimizationThread && screenOptimizationObserver) return;
     screenOptimizationObserver?.disconnect();
     screenOptimizationObserver = null;
     if (thread !== screenOptimizationThread) {
       // Hidden tabs retain existing marks to avoid layout churn; a visible
       // resume reconciles against the current thread before further work.
-      if (document.visibilityState !== 'hidden' || !isChatSurface() ||
+      if (document.visibilityState !== 'hidden' || !screenSupportedSurface() ||
           !screenOptimizationEnabled() || screenOptimizationSuspended) clearScreenOptimization();
     }
+    if (isDotsScreenRoute() || screenOptimizationThread?.hasAttribute?.(DOTS_ROOT_MARKER)) {
+      screenOptimizationThread?.removeAttribute(DOTS_ROOT_MARKER);
+    }
     screenOptimizationThread = thread;
+    if (thread && isDotsScreenRoute()) thread.setAttribute(DOTS_ROOT_MARKER, '1');
     screenOptimizationDirty = true;
     if (!thread) return;
     screenOptimizationObserver = new MutationObserver(processScreenOptimizationMutations);
@@ -1844,7 +1902,7 @@
   }
 
   function syncScreenOptimization() {
-    const enabled = isChatSurface() && screenOptimizationEnabled();
+    const enabled = screenSupportedSurface() && screenOptimizationEnabled();
     if (!enabled) {
       screenInteractionEnabled = false;
       screenSelectionPointerActive = false;
@@ -1859,6 +1917,7 @@
     if (!enabled || screenOptimizationSuspended) {
       screenOptimizationObserver?.disconnect();
       screenOptimizationObserver = null;
+      screenOptimizationThread?.removeAttribute(DOTS_ROOT_MARKER);
       screenOptimizationThread = null;
       clearScreenOptimization();
       return;
@@ -1878,7 +1937,7 @@
   function selectionTouchesThread() {
     const selection = document.getSelection?.();
     if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
-    const thread = document.querySelector('#thread');
+    const thread = screenOptimizationThread || screenHistoryRoot();
     if (!thread) return false;
     const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
     const focus = selection.focusNode?.nodeType === 1 ? selection.focusNode : selection.focusNode?.parentElement;
@@ -1899,7 +1958,7 @@
 
   function installScreenOptimizationInteractionHooks() {
     document.addEventListener('pointerdown', event => {
-      if (!screenInteractionEnabled || event.button !== 0 || !event.target?.closest?.('#thread')) return;
+      if (!screenInteractionEnabled || event.button !== 0 || !event.target?.closest?.('#thread,[' + DOTS_ROOT_MARKER + ']')) return;
       screenSelectionPointerActive = true;
     }, true);
     const release = () => {
@@ -1909,7 +1968,7 @@
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
     document.addEventListener('selectionchange', () => {
-      if (!screenOptimizationEnabled() || !isChatSurface()) return;
+      if (!screenOptimizationEnabled() || !screenSupportedSurface()) return;
       if (selectionTouchesThread()) setScreenOptimizationSuspended(true);
       else if (!screenSelectionPointerActive) setScreenOptimizationSuspended(false);
     }, true);
@@ -1921,7 +1980,7 @@
       }, true);
     }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && isChatSurface() && screenOptimizationEnabled()) {
+      if (document.visibilityState === 'visible' && screenSupportedSurface() && screenOptimizationEnabled()) {
         screenSelectionPointerActive = false;
         screenOptimizationSuspended = selectionTouchesThread();
         // Media may have changed while the tab was hidden.
@@ -2120,6 +2179,7 @@
       refreshSurface();
       ensureComposerControls();
       refreshScopedMutationRoots();
+      if (isDotsScreenRoute() && !screenOptimizationThread) syncScreenOptimization();
     }
     if (!isChatSurface()) return;
     for (const m of mutations) {
@@ -2193,6 +2253,7 @@
       refreshSurface();
       ensureComposerControls();
       refreshScopedMutationRoots();
+      syncScreenOptimization();
       if (isProjectLanding()) {
         requestAnimationFrame(() => {
           if (!isProjectLanding()) return;
