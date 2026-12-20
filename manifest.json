@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT Tweaks",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "ChatGPT 웹 UI 개선, 수동 GPT-6.2 Instant/High 전환, 화면/스크롤 최적화, ZIP 자동 분류와 일회 전달, 긴 글 TXT 첨부, 탐색 링크 보완.",
   "icons": {
     "16": "icons/icon-16.png",

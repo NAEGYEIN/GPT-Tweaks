@@ -2,7 +2,7 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.8.3';
+  const VERSION = '0.8.4';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -1684,21 +1684,67 @@
   // Dots is not a Chat surface. Only use a uniquely recognizable main
   // history; never infer a turn from arbitrary descendants or visible text.
   const DOTS_SHELL = '.messaging-root.messaging-embedded';
-  const DOTS_TURN = '[role="document"]';
+  const DOTS_TURN = '[role="document"]'; // legacy, direct role group children only
+  const DOTS_SCROLL = 'div.messages-scroll[data-role="messages-scroll"]';
+  const DOTS_LIST = 'div.message-list[data-keyboard-replies]';
+  const DOTS_ROW = 'article.message-row[data-message-id]';
+  const DOTS_NATIVE = 'data-message-render-skipped';
+  let dotsViewport = null;
+  let dotsIdentity = null;
+  let dotsSizes = null;
+  const dotsMetrics = new WeakMap();
+  const DOTS_SIZE = '--cgpui-dots-block-size';
+  const dotsTracked = new Set();
+  function dotsTurnSelector(root) {
+    return root?.matches?.(DOTS_LIST) ? DOTS_ROW : DOTS_TURN;
+  }
   const DOTS_UNSAFE = '.conversation-footer,.reply-chain-host,.reply-chain-panel,.composer-wrap,[role="dialog"],[role="complementary"],aside';
   const DOTS_ROOT_MARKER = 'data-cgpui-dots-history';
   function isDotsScreenRoute() {
     return typeof location !== 'undefined' && /^\/dots\/[^/]+\/?$/.test(location.pathname);
   }
 
-  function dotsHistoryRoot() {
+  function dotsHistoryRoot(report = null) {
     const shells = document.querySelectorAll(DOTS_SHELL);
-    if (shells.length !== 1) return null;
-    const matches = [...shells[0].querySelectorAll('[role="group"][aria-label]')]
+    if (shells.length !== 1) {
+      if (report) report.reason = shells.length ? 'multiple-shells' : 'no-shell';
+      return null;
+    }
+    const groups = [...shells[0].querySelectorAll('[role="group"][aria-label]')]
       .filter(group => /^(?:대화|conversation)$/i.test(group.getAttribute('aria-label') || '') &&
-        !group.closest(DOTS_UNSAFE) &&
-        [...group.children].filter(child => child.matches(DOTS_TURN)).length >= 3);
+        !group.closest(DOTS_UNSAFE));
+    const candidates = [];
+    for (const group of groups) {
+      if (group.matches?.(DOTS_SCROLL)) {
+        for (const list of group.children) if (list.matches(DOTS_LIST)) candidates.push(list);
+      } else candidates.push(group);
+    }
+    const matches = candidates.filter(group => {
+      // Stop once the minimum evidence is present; no per-message layout reads.
+      let n = 0; const selector = dotsTurnSelector(group);
+      for (const child of group.children) if (child.matches(selector) && ++n >= 3) return true;
+      return false;
+    });
+    if (report) report.reason = matches.length > 1 ? 'multiple-histories' :
+      matches.length ? 'known-history' : groups.length ? 'no-messages' : 'no-group';
     return matches.length === 1 ? matches[0] : null;
+  }
+
+  // Existing popup diagnostic only: coarse reasons, never conversation text,
+  // a URL, a selector dump, a message ID, persisted data, or telemetry.
+  function dotsOptimizationReport() {
+    if (!screenOptimizationEnabled()) return {reason:'disabled'};
+    if (screenOptimizationSuspended) return {reason:'selection'};
+    if (document.visibilityState !== 'visible') return {reason:'hidden'};
+    const report = {reason:'no-shell'};
+    const root = dotsHistoryRoot(report);
+    if (root) report.reason = root !== screenOptimizationThread || !root.hasAttribute(DOTS_ROOT_MARKER)
+      ? 'waiting' : screenOptimizationTurns.size ? 'marked' : 'unmarked';
+    if (report.reason === 'unmarked' && root.matches?.(DOTS_LIST)) {
+      const old = [...root.children].filter(n => n.matches(DOTS_ROW)).slice(0,-1);
+      if (old.length && old.every(n => n.hasAttribute(DOTS_NATIVE))) report.reason='native';
+    }
+    return report;
   }
 
   function screenHistoryRoot() {
@@ -1727,10 +1773,17 @@
     // synchronously measuring every historical message. Keep the existing
     // 240px initial estimate, and do not force an intrinsic inline width.
     const safeTurn = '[' + SCREEN_MARKER + '="1"]:not(:focus-within):not(:has([open],[aria-expanded="true"],[data-state="open"])):not([' + SCREEN_MEDIA_MARKER + '="1"])';
+    const dotsGuard = ':not([data-message-render-skipped]):not(:is(' + DOTS_UNSAFE +
+      ')):not(:has(' + DOTS_UNSAFE + ',[contenteditable="true"],video,audio))';
+    const liveStyle = 'content-visibility:auto;contain-intrinsic-block-size:auto var(--cgpui-dots-block-size);';
+    const activeGroup = '[role="group"]:is([aria-label="대화"],[aria-label="conversation" i])';
+    const safeScope = ':not(:is(' + DOTS_UNSAFE + ') *)';
     style.textContent = '@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 240px) and selector(:has(*)) {' +
-      '#thread ' + safeTurn + ',[' + DOTS_ROOT_MARKER + '="1"] > ' + safeTurn +
-      ':not(:is(' + DOTS_UNSAFE + ')):not(:has(' + DOTS_UNSAFE + ',[contenteditable="true"],video,audio)){' +
-      'content-visibility:auto;contain-intrinsic-block-size:auto 240px;}' +
+      '#thread ' + safeTurn + ',' +
+      DOTS_SHELL + ' ' + activeGroup + '[' + DOTS_ROOT_MARKER + '="1"] > ' + DOTS_TURN + safeTurn + safeScope + dotsGuard + '{content-visibility:auto;contain-intrinsic-block-size:auto 240px;}' +
+      DOTS_SHELL + ' ' + DOTS_SCROLL + activeGroup + ' > ' + DOTS_LIST + '[' + DOTS_ROOT_MARKER + '="1"] > ' +
+      DOTS_ROW + safeTurn + safeScope + dotsGuard + '{' +
+      liveStyle + '}' +
       '}';
     (document.head || document.documentElement).appendChild(style);
   }
@@ -1738,7 +1791,8 @@
   function conversationTurns(thread = screenOptimizationThread) {
     if (!thread) return [];
     if (isDotsScreenRoute()) {
-      return [...thread.children].filter(turn => turn.matches(DOTS_TURN));
+      const selector = dotsTurnSelector(thread);
+      return [...thread.children].filter(turn => turn.matches(selector));
     }
     const named = [...thread.querySelectorAll(SCREEN_TURN_SELECTOR)];
     screenUsesNamedTurns = named.length > 0;
@@ -1751,6 +1805,7 @@
     if (!turn) return;
     turn.removeAttribute(SCREEN_MARKER);
     turn.removeAttribute(SCREEN_MEDIA_MARKER);
+    if (dotsMetrics.has(turn)) turn.style.removeProperty(DOTS_SIZE);
     screenOptimizationTurns.delete(turn);
   }
 
@@ -1759,6 +1814,10 @@
     screenOptimizationTimer = 0;
     screenOptimizationLastTurn = null;
     screenOptimizationDirty = true;
+    dotsViewport?.disconnect();
+    dotsViewport = null;
+    dotsSizes?.disconnect(); dotsSizes = null;
+    for (const row of dotsTracked) forgetDotsRow(row);
     for (const turn of screenOptimizationTurns) clearOptimizedTurn(turn);
     document.getElementById(APP + '-screen-style')?.remove();
   }
@@ -1780,6 +1839,62 @@
     syncScreenTurnMedia(turn);
   }
 
+  function forgetDotsRow(row) {
+    if (dotsTracked.delete(row)) { dotsViewport?.unobserve(row); dotsSizes?.unobserve(row); }
+    if (screenOptimizationTurns.has(row)) clearOptimizedTurn(row);
+    dotsMetrics.delete(row);
+  }
+
+  function mayDeferDotsRow(row) {
+    return row.parentElement === screenOptimizationThread && row.matches(DOTS_ROW) &&
+      row !== screenOptimizationLastTurn && !row.hasAttribute(DOTS_NATIVE) &&
+      !row.querySelector(DOTS_UNSAFE + ',[contenteditable="true"],video,audio');
+  }
+
+  function updateDotsRow(row) {
+    const d = dotsMetrics.get(row);
+    if (!d || !screenCanRun() || !screenOptimizationThread?.isConnected) return;
+    if (!mayDeferDotsRow(row)) { forgetDotsRow(row); return; }
+    // Never guess a row's block size: fixed placeholders jump the scrollbar.
+    if (d.away && d.block > 0 && !row.matches(':focus-within')) {
+      if (!screenOptimizationTurns.has(row)) {
+        row.style.setProperty(DOTS_SIZE, d.block + 'px'); optimizeConversationTurn(row);
+      }
+    } else if (screenOptimizationTurns.has(row)) clearOptimizedTurn(row);
+  }
+
+  function trackDotsRow(row) {
+    if (!mayDeferDotsRow(row)) { forgetDotsRow(row); return; }
+    if (dotsTracked.has(row) || typeof IntersectionObserver !== 'function' ||
+        typeof ResizeObserver !== 'function') return;
+    if (!dotsViewport) dotsViewport = new IntersectionObserver((entries, observer) => {
+      if (observer !== dotsViewport) return;
+      for (const e of entries) {
+        const d = dotsMetrics.get(e.target); if (!d) continue;
+        d.away = !e.isIntersecting; updateDotsRow(e.target);
+      }
+    }, {root:screenOptimizationThread.parentElement, rootMargin:'200px 0px'});
+    if (!dotsSizes) dotsSizes = new ResizeObserver((entries, observer) => {
+      if (observer !== dotsSizes) return;
+      for (const e of entries) {
+        const row = e.target, d = dotsMetrics.get(row), size = e.contentBoxSize;
+        if (!d || size?.length !== 1) continue;
+        const {inlineSize,blockSize} = size[0];
+        if (!Number.isFinite(blockSize) || !Number.isFinite(inlineSize) || inlineSize <= 0) continue;
+        if (screenOptimizationTurns.has(row)) {
+          if (d.inline === inlineSize) continue;
+          // Measure again without containment after window/sidebar width changes.
+          clearOptimizedTurn(row);
+          d.block = 0; d.inline = inlineSize;
+          dotsSizes.unobserve(row); dotsSizes.observe(row); continue;
+        }
+        d.block = blockSize; d.inline = inlineSize; updateDotsRow(row);
+      }
+    });
+    dotsMetrics.set(row,{away:false,block:0,inline:0});
+    dotsTracked.add(row); dotsSizes.observe(row); dotsViewport.observe(row);
+  }
+
   function applyScreenOptimization() {
     screenOptimizationTimer = 0;
     if (!screenCanRun()) return;
@@ -1794,7 +1909,10 @@
     for (const turn of screenOptimizationTurns) {
       if (!historical.has(turn)) clearOptimizedTurn(turn);
     }
+    const liveList = isDotsScreenRoute() && screenOptimizationThread.matches?.(DOTS_LIST);
+    if (liveList) for (const row of dotsTracked) if (!historical.has(row)) forgetDotsRow(row);
     for (const turn of historical) {
+      if (liveList) { trackDotsRow(turn); continue; }
       if (isDotsScreenRoute() && (turn.matches(DOTS_UNSAFE) ||
           turn.querySelector(DOTS_UNSAFE + ',[contenteditable="true"],video,audio'))) {
         clearOptimizedTurn(turn);
@@ -1814,7 +1932,7 @@
 
   function mutationTurnHost(mutation) {
     const host = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-    const selector = isDotsScreenRoute() ? DOTS_TURN : screenUsesNamedTurns ? SCREEN_TURN_SELECTOR : 'article';
+    const selector = isDotsScreenRoute() ? dotsTurnSelector(screenOptimizationThread) : screenUsesNamedTurns ? SCREEN_TURN_SELECTOR : 'article';
     const turn = host?.closest?.(selector);
     if (!turn) return null;
     // A nested content article is part of its outer conversation turn.
@@ -1840,6 +1958,29 @@
     }
     if (!screenOptimizationThread?.isConnected) {
       ensureScreenOptimizationObserver();
+      return;
+    }
+    if (isDotsScreenRoute() && screenOptimizationThread.matches?.(DOTS_LIST)) {
+      for (const m of mutations) {
+        if (m.target === screenOptimizationThread && m.type === 'childList') {
+          if ([...m.addedNodes,...m.removedNodes].some(n => n.nodeType === 1 && n.matches(DOTS_ROW)))
+            scheduleScreenOptimization(0);
+          continue;
+        }
+        if (!screenOptimizationThread.contains(m.target)) {
+          // Side-panel content is not a history mutation. Revalidate only a
+          // new/removed candidate history, or if our known root disconnected.
+          if (nodesContainSelector([...m.addedNodes,...m.removedNodes], DOTS_LIST + ',' + DOTS_SHELL))
+            scheduleScreenOptimization(0);
+          continue;
+        }
+        const row = m.target.nodeType === 1 ? m.target.closest(DOTS_ROW) : null;
+        if (!row || row.parentElement !== screenOptimizationThread) continue;
+        if (m.type === 'attributes' && m.target === row && m.attributeName === DOTS_NATIVE)
+          trackDotsRow(row);
+        else if (m.type === 'childList' && nodesContainSelector([...m.addedNodes,...m.removedNodes],
+          DOTS_UNSAFE + ',[contenteditable="true"],video,audio')) trackDotsRow(row);
+      }
       return;
     }
     if (isDotsScreenRoute() && mutations.some(mutation =>
@@ -1876,6 +2017,7 @@
     const thread = screenOptimizationEnabled() && !screenOptimizationSuspended &&
       document.visibilityState === 'visible' ? screenHistoryRoot() : null;
     if (thread && thread === screenOptimizationThread && screenOptimizationObserver) return;
+    dotsIdentity?.disconnect(); dotsIdentity = null;
     screenOptimizationObserver?.disconnect();
     screenOptimizationObserver = null;
     if (thread !== screenOptimizationThread) {
@@ -1892,7 +2034,21 @@
     screenOptimizationDirty = true;
     if (!thread) return;
     screenOptimizationObserver = new MutationObserver(processScreenOptimizationMutations);
-    screenOptimizationObserver.observe(thread, {childList:true, subtree:true});
+    const opts = {childList:true, subtree:true};
+    if (isDotsScreenRoute() && thread.matches?.(DOTS_LIST)) Object.assign(opts,
+      {attributes:true,attributeFilter:[DOTS_NATIVE]});
+    screenOptimizationObserver.observe(thread, opts);
+    if (isDotsScreenRoute() && thread.matches?.(DOTS_LIST)) {
+      // Observe identities of these few nodes, never class changes in the
+      // document subtree. Re-check after a node is repurposed by the app.
+      dotsIdentity = new MutationObserver(() => {
+        if (!thread.matches(DOTS_LIST) || !thread.parentElement?.matches(DOTS_SCROLL + '[role="group"]') ||
+          !/^(?:대화|conversation)$/i.test(thread.parentElement.getAttribute('aria-label') || '') ||
+          !thread.closest(DOTS_SHELL) || thread.closest(DOTS_UNSAFE)) ensureScreenOptimizationObserver();
+      });
+      for (let p = thread; p && p !== document; p = p.parentElement)
+        dotsIdentity.observe(p,{attributes:true,attributeFilter:['class','role','aria-label','data-role','data-keyboard-replies']});
+    }
     // Detect removal of the thread or its ancestors without observing their
     // subtrees (including unrelated streaming/composer mutations).
     for (let parent = thread.parentElement; parent; parent = parent.parentElement) {
@@ -1915,6 +2071,7 @@
       screenOptimizationSuspended = selectionTouchesThread();
     }
     if (!enabled || screenOptimizationSuspended) {
+      dotsIdentity?.disconnect(); dotsIdentity = null;
       screenOptimizationObserver?.disconnect();
       screenOptimizationObserver = null;
       screenOptimizationThread?.removeAttribute(DOTS_ROOT_MARKER);
@@ -1925,6 +2082,7 @@
     if (document.visibilityState !== 'visible') {
       clearTimeout(screenOptimizationTimer);
       screenOptimizationTimer = 0;
+      dotsIdentity?.disconnect(); dotsIdentity = null;
       screenOptimizationObserver?.disconnect();
       screenOptimizationObserver = null;
       screenOptimizationDirty = true;
@@ -2336,6 +2494,7 @@
       ok: true,
       version: VERSION,
       surface: currentSurface,
+      ...(isDotsScreenRoute() ? {dotsOptimization:dotsOptimizationReport()} : {}),
       navigationTracking: typeof window.navigation?.addEventListener === 'function',
       composer: chat ? !!composerControlHost() : null,
       toolbar: chat ? !!document.getElementById(APP + '-quick-model-slot') : null,

@@ -13,7 +13,7 @@ test('Dots screen optimizer runs only on known historical message siblings', {
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
-    await page.route('https://fixture.invalid/**', route => route.fulfill({contentType:'text/html',body:
+    await page.route('https://fixture.invalid/**', route => route.fulfill({contentType:'text/html; charset=utf-8',body:
       '<div class="messaging-root messaging-embedded"><div role="group" aria-label="대화" id="known">' +
       '<div role="document" id="older">old</div><div role="document" id="playing"><video></video></div>' +
       '<div role="document" id="mid" style="margin-top:1000px">middle</div><div role="document" id="latest">latest</div></div>' +
@@ -71,18 +71,80 @@ test('Dots discovery rejects invalid routes, ambiguous roots, and activity/reply
   const url = {pathname:'/dots/test'};
   const api = new Function('document','location','isChatSurface',
     part+'return {screenHistoryRoot,screenSupportedSurface};')(doc,url,()=>false);
+  const read = new Function('document','state','screenOptimizationSuspended','screenOptimizationThread','screenOptimizationTurns',
+    part + 'function screenOptimizationEnabled(){return state.settings.screenOptimization}return dotsOptimizationReport;');
+  const report = (on=true, selected=false, root=null, turns=new Set()) =>
+    read(doc,{settings:{screenOptimization:on}},selected,root,turns)();
+  doc.visibilityState='visible';
+  assert.deepEqual(report(false),{reason:'disabled'});
+  assert.deepEqual(report(true,true),{reason:'selection'});
+  doc.visibilityState='hidden';assert.deepEqual(report(),{reason:'hidden'});doc.visibilityState='visible';
+  assert.deepEqual(report(),{reason:'no-shell'});
   const main = candidate();
   let landmarks = [main,candidate({unsafe:true}),candidate({label:'활동 내역'})];
   const shell = {querySelectorAll:()=>landmarks};
   assert.equal(api.screenHistoryRoot(),null);
   doc.shells=[shell];
   assert.equal(api.screenHistoryRoot(),main);
+  assert.deepEqual(report(),{reason:'waiting'});
+  main.hasAttribute=()=>true;
+  assert.deepEqual(report(true,false,main),{reason:'unmarked'});
+  assert.deepEqual(report(true,false,main,new Set([role])),{reason:'marked'});
   landmarks.push(candidate());
   assert.equal(api.screenHistoryRoot(),null);
+  assert.deepEqual(report(),{reason:'multiple-histories'});
+  landmarks=[];assert.deepEqual(report(),{reason:'no-group'});
   landmarks=[candidate({children:[role,role]})];
+  assert.deepEqual(report(),{reason:'no-messages'});
   assert.equal(api.screenHistoryRoot(),null);
   doc.shells=[shell,shell];
   assert.equal(api.screenHistoryRoot(),null);
+  assert.deepEqual(report(),{reason:'multiple-shells'});
   url.pathname='/project/example';
   assert.equal(api.screenSupportedSurface(),false);
+});
+
+test('observed Dots adapter preserves visible, site-skipped, newest and sidebar rows', {
+  skip: process.env.RUN_DOTS_BROWSER !== '1' && 'Run in the isolated Chromium gate',
+  timeout: 30000,
+}, async () => {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.DOTS_CHROMIUM || '/usr/bin/chromium',
+    headless:true,args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage(); page.setDefaultTimeout(4000);
+    const source = fs.readFileSync(path.join(__dirname,'../src/tweaks.js'),'utf8');
+    const part = source.slice(source.indexOf('  const SCREEN_TURN_SELECTOR'), source.indexOf('  let rootMutationObserver'));
+    const row = (id,attr='') => '<article class="message-row" id="'+id+'" data-message-id="fixture" '+attr+'>sample</article>';
+    await page.route('https://fixture.invalid/**', r=>r.fulfill({contentType:'text/html; charset=utf-8',body:
+      '<style>.messages-scroll{height:180px;overflow-y:auto}article{height:240px}</style>'+
+      '<main class="messaging-root messaging-embedded"><div role="group" aria-label="대화" data-role="messages-scroll" class="messages-scroll">'+
+      '<div class="message-list" data-keyboard-replies>'+row('visible')+'<div>divider</div>'+row('native','data-message-render-skipped')+
+      row('off')+row('newest')+'</div></div><footer class="conversation-footer"><div id="editor" contenteditable="true"></div></footer></main>'+
+      '<aside>'+row('activity')+'</aside>'}));
+    await page.goto('https://fixture.invalid/dots/fixture');
+    const geometry = () => page.evaluate(()=>[document.querySelector('.messages-scroll').scrollHeight,
+      document.querySelector('#newest').offsetTop]);
+    await page.locator('#off').evaluate(n=>{n.style.height='auto';n.style.padding='15px';n.style.border='3px solid';});
+    const before = await geometry();
+    await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, isChatSurface=()=>false;'+part+
+      'window.fixture={state,syncScreenOptimization,dotsOptimizationReport};syncScreenOptimization();})()'});
+    const cv = (id,v) => page.waitForFunction(([id,v])=>getComputedStyle(document.getElementById(id)).contentVisibility===v,[id,v]);
+    await cv('off','auto');
+    assert.deepEqual(await geometry(),before);
+    for(const id of ['visible','native','newest','activity','editor']) await cv(id,'visible');
+    assert.equal(await page.locator('#off').getAttribute('data-cgpui-screen-optimized'),'1');
+    for(const id of ['visible','native','newest','activity','editor'])
+      assert.equal(await page.locator('#'+id).getAttribute('data-cgpui-screen-optimized'),null);
+    await page.locator('#editor').fill('한글 초안');
+    await page.locator('#off').evaluate(n=>n.setAttribute('data-message-render-skipped',''));
+    await cv('off','visible');
+    await page.waitForFunction(()=>!document.querySelector('#off').hasAttribute('data-cgpui-screen-optimized'));
+    await page.locator('#off').evaluate(n=>n.removeAttribute('data-message-render-skipped'));await cv('off','auto');
+    await page.locator('.messages-scroll').evaluate(n=>n.scrollTop=480);
+    await cv('off','visible');
+    await page.locator('.messages-scroll').evaluate(n=>n.setAttribute('aria-label','activity'));
+    await page.waitForFunction(()=>!document.querySelector('[data-cgpui-dots-history]'));
+    assert.equal(await page.locator('#editor').textContent(),'한글 초안');
+  } finally {await browser.close();}
 });

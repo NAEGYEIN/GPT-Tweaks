@@ -219,9 +219,18 @@ $("importSettingsFile").addEventListener("change", (event) => {
 
 function formatDiagnostic(report) {
   const flag = value => value === null ? "해당 없음" : value === true ? "확인" : "미확인";
+  const dotsReason = {
+    disabled:'설정 꺼짐', selection:'텍스트 선택 중', hidden:'탭이 보이지 않음',
+    'no-shell':'닷츠 대화 화면을 찾지 못함', 'multiple-shells':'닷츠 화면을 하나로 구분하지 못함',
+    'no-group':'기본 대화 목록을 찾지 못함', 'no-messages':'과거 메시지를 안전하게 식별하지 못함',
+    'multiple-histories':'대화 목록을 하나로 구분하지 못함', waiting:'목록을 찾았지만 아직 연결되지 않음',
+    native:'과거 메시지는 닷츠 자체 최적화가 처리 중',
+    marked:'과거 메시지에 최적화 표시 적용됨', unmarked:'목록은 연결됐지만 표시된 과거 메시지 없음'
+  };
   return [
     "확장 버전: " + String(report.version || "미확인"),
     "화면: " + surfaceLabel(report.surface),
+    ...(report.dotsOptimization ? ["닷츠 화면 최적화: " + (dotsReason[report.dotsOptimization.reason] || "미확인")] : []),
     "대화 이동 추적: " + flag(report.navigationTracking),
     "작성 영역: " + flag(report.composer),
     "확장 버튼: " + flag(report.toolbar),

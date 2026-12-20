@@ -308,12 +308,13 @@ test("diagnostics run only on explicit popup action and recover from a disconnec
     if (fail) return {ok: false};
     return {ok: true, version: "0.7.6", surface: "chat", navigationTracking: true,
       composer: true, toolbar: true, modelPicker: true, modelLabel: "GPT-6 Medium",
-      modelEffort: "medium", modelSwitchBusy: false};
+      modelEffort: "medium", modelSwitchBusy: false, dotsOptimization:{reason:"no-messages"}};
   });
   assert.deepEqual(popup.messages, ["get-state"]);
   await popup.element("runDiagnostic").handlers.click();
   assert.deepEqual(popup.messages, ["get-state", "diagnostic-snapshot"]);
   assert.match(popup.element("diagnosticResult").textContent, /GPT-6 Medium/);
+  assert.match(popup.element("diagnosticResult").textContent, /과거 메시지를 안전하게 식별하지 못함/);
   assert.equal(popup.element("runDiagnostic").disabled, false);
   fail = true;
   await popup.element("runDiagnostic").handlers.click();
