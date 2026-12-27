@@ -2,7 +2,7 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.8.5';
+  const VERSION = '0.9.0';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -12,6 +12,8 @@
       newChatLink: true, menuLinks: true,
       pasteTextThreshold: 1000,
       screenOptimization: true,
+      dotsAutoSummary: true, dotsCollapseCompleted: true,
+      newChatInstant: false,
       zipAutoMode: true,
     },
   };
@@ -484,460 +486,6 @@
   }
 
 
-  // Manual-only current picker engine.
-  // Selector and Simple/Advanced execution order follow the current picker
-  // verified in bwhurd/chatgpt-custom-shortcuts-pro@648909087e601f06c8d4d14714261087cbb5162e.
-  // This is intentionally reduced to one explicit model target and two Chat efforts and has no
-  // catalog scan, route watcher, retry loop or automatic invocation.
-  const MANUAL_MODEL_TRIGGER_SELECTOR =
-    'button[data-composer-navigation-target="reasoning"][data-selected-reasoning-effort][aria-haspopup="menu"][id^="radix-"]';
-  const MANUAL_MODEL_MENU_SELECTOR =
-    '[data-radix-menu-content][data-state="open"][role="menu"]';
-  const MANUAL_MODEL_PICKER_VIEW_SELECTOR = '[data-model-picker-view]';
-  const MANUAL_MODEL_EFFORTS = new Set(['instant', 'high']);
-  function validManualModelTarget(targetModel) {
-    return targetModel === 'GPT-6.2';
-  }
-  function manualEffortToken(trigger) {
-    const token = trigger?.getAttribute('data-selected-reasoning-effort');
-    return token === 'none' ? 'instant' : token;
-  }
-  let manualModelSwitchBusy = false;
-  let activeManualModelAttempt = null;
-
-  function manualModelAttemptValid(attempt = activeManualModelAttempt) {
-    return !!attempt && !attempt.cancelled && isChatSurface() &&
-      attempt.href === location.href && attempt.surfaceSerial === surfaceSerial &&
-      attempt.composer?.isConnected && composerAnchor() === attempt.composer &&
-      attempt.trigger?.isConnected && findManualModelTrigger() === attempt.trigger;
-  }
-
-  function beginManualModelAttempt(trigger) {
-    const composer = composerAnchor();
-    const navigation = window.navigation;
-    if (!trigger || !composer || !navigation?.addEventListener || !navigation?.removeEventListener) return null;
-    const attempt = {trigger, composer, href:location.href, surfaceSerial, menu:null,
-      opened:false, cancelled:false, restoreComposerFocus:composer.contains(document.activeElement)};
-    const onNavigate = event => {
-      if (event.navigationType === 'push' || event.navigationType === 'traverse' ||
-          attempt.href !== location.href || (event.from?.url && event.from.url !== location.href)) {
-        attempt.cancelled = true;
-      }
-    };
-    const onPageHide = () => { attempt.cancelled = true; };
-    const onUserPointer = event => {
-      if (!event.isTrusted || composer.contains(event.target) ||
-          trigger.contains(event.target) || attempt.menu?.contains(event.target)) return;
-      attempt.restoreComposerFocus = false;
-    };
-    if (attempt.restoreComposerFocus) document.addEventListener('pointerdown', onUserPointer, true);
-    navigation.addEventListener('currententrychange', onNavigate);
-    window.addEventListener('pagehide', onPageHide);
-    attempt.dispose = () => {
-      navigation.removeEventListener('currententrychange', onNavigate);
-      window.removeEventListener('pagehide', onPageHide);
-      document.removeEventListener('pointerdown', onUserPointer, true);
-    };
-    return attempt;
-  }
-
-  // Picker Helpers: DOM inspection/click/key/wait primitives only.
-  // These helpers never schedule an automatic model switch.
-  function pickerWaitFor(getter, {timeout = 900, interval = 25, cleanup = false} = {}) {
-    return new Promise(resolve => {
-      const startedAt = Date.now();
-      const check = () => {
-        if (!cleanup && !manualModelAttemptValid()) return resolve(null);
-        let value = null;
-        try { value = getter(); } catch {}
-        if (value) return resolve(value);
-        if (Date.now() - startedAt >= timeout) return resolve(null);
-        setTimeout(check, interval);
-      };
-      check();
-    });
-  }
-
-  function pickerControlLabel(el) {
-    return [
-      textOf(el),
-      el?.getAttribute?.('aria-label') || '',
-      el?.getAttribute?.('title') || '',
-      el?.getAttribute?.('data-testid') || ''
-    ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  }
-
-  function pickerIsVoiceControl(el) {
-    if (!el || !(el instanceof Element)) return false;
-    const control = el.closest('button,[role="button"]') || el;
-    return /voice|dictat|microphone|\bmic\b|record(?:ing)?|语音|語音|麦克风|麥克風|录音|錄音/i
-      .test(pickerControlLabel(control));
-  }
-
-  function pickerSafeClick(el) {
-    if (!manualModelAttemptValid() || !(el instanceof Element) || !el.isConnected || !visible(el)) return false;
-    const attempt = activeManualModelAttempt;
-    if (el !== attempt.trigger && !attempt.menu?.contains(el)) return false;
-    if (el.matches?.(':disabled,[aria-disabled="true"]')) return false;
-    if (pickerIsVoiceControl(el)) return false;
-    try {
-      el.scrollIntoView?.({block:'center', inline:'center'});
-      const rect = el.getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y = rect.top + rect.height / 2;
-      const point = document.elementFromPoint?.(x, y);
-      if (point instanceof Element) {
-        const belongs = point === el || el.contains(point) ||
-          (point !== document.body && point !== document.documentElement && point.contains(el));
-        if (!belongs || pickerIsVoiceControl(point)) return false;
-      }
-      // The native click may manage focus itself. Do not add extra focus changes
-      // between the trigger, picker rows and the editor (IME composition).
-      if (!manualModelAttemptValid() || !el.isConnected) return false;
-      el.click();
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function pickerPressKey(el, key, code = key) {
-    if (!manualModelAttemptValid() || !(el instanceof Element) || !el.isConnected ||
-        !activeManualModelAttempt.menu?.contains(el)) return false;
-    for (const type of ['keydown', 'keyup']) {
-      if (!manualModelAttemptValid() || !el.isConnected) return false;
-      el.dispatchEvent(new KeyboardEvent(type, {
-        key, code, bubbles:true, cancelable:true
-      }));
-    }
-    return true;
-  }
-
-  function findManualModelTrigger() {
-    if (isProjectLanding()) return projectComposerContext()?.trigger || null;
-    const anchor = composerAnchor();
-    if (!anchor) return null;
-    const triggers = [...document.querySelectorAll(MANUAL_MODEL_TRIGGER_SELECTOR)]
-      .filter(el => visible(el) && !isOwnedNode(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
-        !el.closest('dialog,[role="dialog"],[aria-modal="true"],nav,aside,[inert]'));
-    if (triggers.length !== 1) return null;
-    const trigger = triggers[0];
-    const form = trigger.closest('form');
-    if (form && form !== anchor.closest('form')) return null;
-    const shell = trigger.parentElement?.closest('[data-testid*="composer" i],[data-type*="composer" i],#thread-bottom');
-    if (shell && !shell.contains(anchor)) return null;
-    // A unique unscoped native trigger is retained for the known global picker.
-    return trigger;
-  }
-
-  function getOpenManualModelMenus(trigger) {
-    const triggerId = trigger?.id || '';
-    if (!triggerId) return [];
-    const controlledId = trigger.getAttribute('aria-controls');
-    return [...document.querySelectorAll(MANUAL_MODEL_MENU_SELECTOR)]
-      .filter(menu => visible(menu) && !isOwnedNode(menu))
-      .filter(menu => (menu.getAttribute('aria-labelledby') || '').split(/\s+/).includes(triggerId) ||
-        (!!controlledId && menu.id === controlledId));
-  }
-
-  function getManualModelPickerState(trigger) {
-    const attempt = activeManualModelAttempt;
-    if (!manualModelAttemptValid(attempt) || !attempt.opened || trigger !== attempt.trigger) return null;
-    const menus = getOpenManualModelMenus(trigger);
-    if (menus.length !== 1) return null;
-    const menu = menus[0];
-    // A newly opened native menu is not ours once the first menu disappears.
-    if (attempt.menu && attempt.menu !== menu) return null;
-    attempt.menu = menu;
-    const view = menu.querySelector(MANUAL_MODEL_PICKER_VIEW_SELECTOR);
-    return view instanceof Element ? {trigger, menu, view} : null;
-  }
-
-  // Manual Model Switch Engine: one explicit user action owns one bounded attempt.
-  async function openManualModelPicker(trigger) {
-    const attempt = activeManualModelAttempt;
-    if (!manualModelAttemptValid(attempt) || !(trigger instanceof Element)) return null;
-    // Do not take ownership of a menu the user opened independently.
-    if (trigger.getAttribute('aria-expanded') === 'true' || getOpenManualModelMenus(trigger).length) return null;
-    if (!pickerSafeClick(trigger)) return null;
-    attempt.opened = true;
-    return pickerWaitFor(() => getManualModelPickerState(trigger), {timeout:900, interval:25});
-  }
-
-  function getActiveManualModelRows(view) {
-    if (!(view instanceof Element)) return [];
-    return [...view.querySelectorAll('[role="menuitemradio"]')]
-      .filter(row => !row.closest('[inert],[data-active="false"]'));
-  }
-
-  // Real picker rows have no model id attribute; the title is the first leaf
-  // element's text. Some rows (GPT-5.6) carry an extra subtitle leaf, so only
-  // the first non-empty leaf is the title.
-  function getManualModelRowTitle(row) {
-    if (!(row instanceof Element)) return '';
-    for (const el of row.querySelectorAll('*')) {
-      if (el.childElementCount) continue;
-      const text = textOf(el).replace(/\s+/g, ' ').trim();
-      if (text) return text;
-    }
-    return '';
-  }
-
-  function getSelectedManualModelTitle(view) {
-    const rows = [...(view?.querySelectorAll?.('[role="menuitemradio"]') || [])]
-      .filter(item => item.getAttribute('data-model-selected') === 'true');
-    return rows.length === 1 ? getManualModelRowTitle(rows[0]) : '';
-  }
-
-  function parseManualModelTitle(value, allowEffortSuffix = false) {
-    let text = String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (!text) return '';
-    if (allowEffortSuffix) text = text.replace(/\s+(?:instant|medium|high|extra high|max)$/, '').trim();
-    const token = text.replace(/_/g, '-').replace(/\s+/g, '-');
-    if (token === '5.6' || token === 'gpt-5.6' || token === 'gpt-5-6' || token === 'gpt-5-6-thinking') return 'GPT-5.6';
-    if (token === '6.2' || token === 'gpt-6.2' || token === 'gpt-6-2' || token === 'gpt-6-2-thinking') return 'GPT-6.2';
-    return '';
-  }
-
-  function getManualTriggerModelTitle(trigger) {
-    if (!(trigger instanceof Element)) return '';
-    const candidates = new Set();
-    const add = value => {
-      const title = parseManualModelTitle(value, false);
-      if (title) candidates.add(title);
-    };
-    for (const label of trigger.querySelectorAll('[data-model-selection-label]')) {
-      add(label.getAttribute('data-model-selection-label'));
-      add(textOf(label));
-    }
-    const visibleTitle = parseManualModelTitle(textOf(trigger), true);
-    if (visibleTitle) candidates.add(visibleTitle);
-    return candidates.size === 1 ? [...candidates][0] : '';
-  }
-
-  function getConfirmedManualModelTitle(state) {
-    const rowTitle = getSelectedManualModelTitle(state?.view);
-    const triggerTitle = getManualTriggerModelTitle(state?.trigger);
-    if (rowTitle && triggerTitle && rowTitle !== triggerTitle) return '';
-    return rowTitle || triggerTitle;
-  }
-
-  async function selectManualModel(state, targetModel) {
-    let current = state;
-    let view = current?.view;
-    if (!(view instanceof Element)) return null;
-
-    if (view.getAttribute('data-model-picker-view') !== 'advanced') {
-      const toggle = view.querySelector('[data-model-picker-view-toggle="true"]');
-      if (!(toggle instanceof Element) || !pickerSafeClick(toggle)) return null;
-      current = await pickerWaitFor(() => {
-        if (!isChatSurface()) return null;
-        const next = getManualModelPickerState(state.trigger);
-        return next?.view?.getAttribute('data-model-picker-view') === 'advanced' ? next : null;
-      }, {timeout:1000, interval:25});
-      if (!current) return null;
-      view = current.view;
-    }
-
-    const rows = await pickerWaitFor(() => {
-      const next = getManualModelPickerState(state.trigger);
-      if (next?.view?.getAttribute('data-model-picker-view') !== 'advanced') return null;
-      const active = getActiveManualModelRows(next.view);
-      return active.length ? active : null;
-    }, {timeout:1000, interval:25});
-    if (!rows) return null;
-
-    const matches = rows.filter(row => getManualModelRowTitle(row) === targetModel)
-      .filter(row => !row.matches?.(':disabled,[aria-disabled="true"]'));
-    if (matches.length !== 1 || !isChatSurface()) return null;
-    const clickedMenu = current.menu;
-    if (!pickerSafeClick(matches[0])) return null;
-
-    return pickerWaitFor(() => {
-      if (!isChatSurface()) return null;
-      const next = getManualModelPickerState(state.trigger);
-      if (next?.view?.getAttribute('data-model-picker-view') === 'simple') {
-        return getConfirmedManualModelTitle(next) === targetModel ? next : null;
-      }
-      const pickerClosed = clickedMenu instanceof Element &&
-        state.trigger.getAttribute('aria-expanded') !== 'true' &&
-        !getOpenManualModelMenus(state.trigger).length;
-      if (!pickerClosed || getManualTriggerModelTitle(state.trigger) !== targetModel) return null;
-      return {trigger:state.trigger, menu:clickedMenu, view:null, modelPickerClosed:true};
-    }, {timeout:1200, interval:25});
-  }
-
-  async function reopenManualModelPickerAfterConfirmedSelection(state, targetModel) {
-    const attempt = activeManualModelAttempt;
-    if (!state?.modelPickerClosed || !manualModelAttemptValid(attempt) ||
-        getManualTriggerModelTitle(state.trigger) !== targetModel ||
-        state.trigger.getAttribute('aria-expanded') === 'true' ||
-        getOpenManualModelMenus(state.trigger).length) return null;
-    // The native picker may close after a model-family change. Reopen only to
-    // finish the effort phase of this same explicit user action, never to retry
-    // an unconfirmed model selection.
-    attempt.menu = null;
-    attempt.opened = false;
-    const reopened = await openManualModelPicker(state.trigger);
-    if (!reopened || getConfirmedManualModelTitle(reopened) !== targetModel) return null;
-    return reopened;
-  }
-
-  function readManualModelEffort(state) {
-    const view = state?.view;
-    if (!(view instanceof Element) || view.getAttribute('data-model-picker-view') !== 'simple') return null;
-    const control = view.querySelector('[data-reasoning-slider="true"]');
-    if (!(control instanceof Element) || control.closest('[inert],[data-active="false"]')) return null;
-    const slider = control.querySelector('[role="slider"][aria-valuemin][aria-valuemax][aria-valuenow]');
-    if (!(slider instanceof Element)) return null;
-    const min = Number(slider.getAttribute('aria-valuemin'));
-    const max = Number(slider.getAttribute('aria-valuemax'));
-    const value = Number(slider.getAttribute('aria-valuenow'));
-    if (![min,max,value].every(Number.isSafeInteger)) return null;
-    if (min < 0 || max < min || value < min || value > max) return null;
-    return {control, slider, min, max, value};
-  }
-
-  async function setManualModelEffort(state, targetModel, targetEffort) {
-    // Model selection has already returned the confirmed Simple view.
-    let current = state;
-    if (!manualModelAttemptValid() || current?.view?.getAttribute('data-model-picker-view') !== 'simple') return null;
-    let effort = await pickerWaitFor(() => {
-      const next = getManualModelPickerState(current.trigger);
-      if (!next) return null;
-      current = next;
-      return readManualModelEffort(next);
-    }, {timeout:700, interval:25});
-    if (!effort || effort.max - effort.min > 4) return null;
-    // Use the current trigger's named effort, not a guessed High index.
-    // Only step through recognized, ordered effort states and verify each move.
-    const order = ['instant','medium','high','extra-high','max'];
-    const normalized = token => ['extra_high','xhigh','extra high'].includes(token) ? 'extra-high' : token;
-    for (let step = 0; step <= 4; step += 1) {
-      if (!isChatSurface() || getConfirmedManualModelTitle(current) !== targetModel) return null;
-      const token = normalized(manualEffortToken(current.trigger));
-      if (token === targetEffort) return current;
-      const index = order.indexOf(token);
-      const wanted = order.indexOf(targetEffort);
-      if (index < 0 || wanted < 0 || step === 4) return null;
-      const direction = wanted > index ? 1 : -1;
-      const expected = effort.value + direction;
-      if (expected < effort.min || expected > effort.max) return null;
-      if (!pickerPressKey(effort.control, direction > 0 ? 'ArrowRight' : 'ArrowLeft')) return null;
-      effort = await pickerWaitFor(() => {
-        if (!isChatSurface()) return null;
-        const nextState = getManualModelPickerState(current.trigger);
-        if (!nextState || getConfirmedManualModelTitle(nextState) !== targetModel) return null;
-        const next = readManualModelEffort(nextState);
-        if (next?.value !== expected) return null;
-        const nextToken = normalized(manualEffortToken(nextState.trigger));
-        if (order.indexOf(nextToken) !== index + direction) return null;
-        current = nextState;
-        return next;
-      }, {timeout:500, interval:25});
-      if (!effort) return null;
-    }
-    return null;
-  }
-
-  async function closeManualModelPicker(attempt) {
-    if (!attempt?.opened) return true;
-    const {menu, trigger} = attempt;
-    if (!menu) return false;
-    const stillOwned = () => menu.isConnected && getOpenManualModelMenus(trigger).includes(menu);
-    if (!stillOwned()) return !menu.isConnected || menu.getAttribute('data-state') !== 'open';
-    // Dispatch only from the exact menu owned by this attempt, not the document.
-    menu.dispatchEvent(new KeyboardEvent('keydown', {
-      key:'Escape', code:'Escape', bubbles:true, cancelable:true
-    }));
-    return !!(await pickerWaitFor(() => !stillOwned() ? true : null,
-      {timeout:450, interval:25, cleanup:true}));
-  }
-
-  function restoreManualModelComposerFocus(attempt, menuClosed) {
-    if (!menuClosed || !attempt?.restoreComposerFocus || attempt.cancelled ||
-        !document.hasFocus() || !isChatSurface() || attempt.href !== location.href ||
-        attempt.surfaceSerial !== surfaceSerial || !attempt.composer.isConnected ||
-        composerAnchor() !== attempt.composer) return;
-    const active = document.activeElement;
-    if (attempt.composer.contains(active)) return;
-    // A focusable control selected independently by the user must keep focus.
-    if (active && active !== document.body && active !== document.documentElement &&
-        !attempt.trigger.contains(active) && !attempt.menu?.contains(active)) return;
-    attempt.composer.focus({preventScroll:true});
-  }
-
-  async function runManualModelSwitch(targetModel, targetEffort) {
-    if (!validManualModelTarget(targetModel) || !MANUAL_MODEL_EFFORTS.has(targetEffort)) {
-      return {ok:false, code:'invalid-target', targetModel};
-    }
-    if (!isChatSurface()) return {ok:false, code:'not-chat', targetModel};
-    if (manualModelSwitchBusy) return {ok:false, code:'busy', targetModel};
-
-    manualModelSwitchBusy = true;
-    let state = null;
-    const ownedTrigger = findManualModelTrigger();
-    let attempt = null;
-    let outcome = null;
-    let menuClosed = true;
-    try {
-      attempt = beginManualModelAttempt(ownedTrigger);
-      activeManualModelAttempt = attempt;
-      state = await openManualModelPicker(ownedTrigger);
-      if (!state) {
-        outcome = {ok:false, code:'picker-unavailable', targetModel};
-      } else {
-        state = await selectManualModel(state, targetModel);
-        if (!state) {
-          outcome = {ok:false, code:'model-select-failed', targetModel};
-        } else {
-          if (state.modelPickerClosed && manualEffortToken(state.trigger) !== targetEffort) {
-            state = await reopenManualModelPickerAfterConfirmedSelection(state, targetModel);
-          }
-          if (!state) {
-            outcome = {ok:false, code:'effort-select-failed', targetModel};
-          } else {
-            if (!state.modelPickerClosed) {
-              state = await setManualModelEffort(state, targetModel, targetEffort);
-              if (!state) outcome = {ok:false, code:'effort-select-failed', targetModel};
-            }
-            if (!outcome && getConfirmedManualModelTitle(state) !== targetModel) {
-              outcome = {ok:false, code:'model-verify-failed', targetModel};
-            } else if (!outcome && manualEffortToken(state.trigger) !== targetEffort) {
-              outcome = {ok:false, code:'effort-verify-failed', targetModel};
-            } else if (!outcome) {
-              outcome = {ok:true, targetModel, effort:targetEffort};
-            }
-          }
-        }
-      }
-    } finally {
-      try {
-        menuClosed = await closeManualModelPicker(attempt);
-      } finally {
-        try {
-          restoreManualModelComposerFocus(attempt, menuClosed);
-        } finally {
-          attempt?.dispose();
-          activeManualModelAttempt = null;
-          manualModelSwitchBusy = false;
-        }
-      }
-    }
-    if (attempt?.cancelled || (attempt && (!isChatSurface() || attempt.href !== location.href ||
-        attempt.surfaceSerial !== surfaceSerial || !attempt.composer.isConnected || composerAnchor() !== attempt.composer))) {
-      return {ok:false, code:'target-cancelled', targetModel};
-    }
-    return outcome?.ok ? {...outcome, menuClosed} : outcome;
-  }
-
-  // Isolated-world manual switch API. Merely exposing this object performs
-  // no model DOM read or write; only an explicit caller starts an attempt.
-  globalThis.__cgpuiManualModelEngine = Object.freeze({
-    switchTo: runManualModelSwitch,
-    switchToEffort: targetEffort => runManualModelSwitch('GPT-6.2', targetEffort),
-  });
-
   function zipAutoEnabled() {
     return state.settings.zipAutoMode !== false;
   }
@@ -966,10 +514,9 @@
       for (let root = form || editor.parentElement, depth = 0; root && depth < 8; root = form ? null : root.parentElement, depth++) {
         if (root.matches('main,body,html,nav,aside,dialog,[role="dialog"],[aria-modal="true"],[inert]')) break;
         const plus = [...root.querySelectorAll(PROJECT_PLUS_SELECTOR)].filter(node => visible(node) && !isOwnedNode(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-        const triggers = [...root.querySelectorAll(MANUAL_MODEL_TRIGGER_SELECTOR)].filter(node => visible(node) && !isOwnedNode(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-        if (plus.length !== 1 || triggers.length !== 1) continue;
+        if (plus.length !== 1) continue;
         if (editors.filter(node => root.contains(node)).length !== 1) break;
-        contexts.push({root, editor, plus:plus[0], trigger:triggers[0]});
+        contexts.push({root, editor, plus:plus[0]});
         break;
       }
     }
@@ -1050,69 +597,10 @@
     if (button.title !== title) button.title = title;
   }
 
-  function syncManualModelButtonBusyState(busy = manualModelSwitchBusy) {
-    for (const id of [`${APP}-model-l-button`, `${APP}-model-h-button`]) {
-      const button = document.getElementById(id);
-      if (!button) continue;
-      button.disabled = !!busy;
-      button.dataset.busy = String(!!busy);
-    }
-  }
-
-  function manualModelButtonErrorMessage(result, label) {
-    const code = String(result?.code || '');
-    if (code === 'not-chat') return 'Chat 모드에서만 모델을 전환할 수 있습니다.';
-    if (code === 'target-cancelled') return '대화가 바뀌어 모델 전환을 종료했습니다.';
-    if (code === 'busy') return '모델 전환이 이미 진행 중입니다.';
-    if (code === 'picker-unavailable') return '현재 모델 선택기를 찾지 못했습니다.';
-    if (code === 'model-select-failed' || code === 'model-verify-failed') return `${label} 모델 선택에 실패했습니다.`;
-    if (code === 'effort-select-failed' || code === 'effort-verify-failed') return `${label} 추론 수준 적용에 실패했습니다.`;
-    return `${label} 전환에 실패했습니다. 다시 시도하려면 버튼을 다시 누르세요.`;
-  }
-
-  async function handleManualModelButtonClick(event, targetModel, targetEffort, label) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!isChatSurface()) return;
-    if (manualModelSwitchBusy) {
-      toast('모델 전환이 이미 진행 중입니다.');
-      return;
-    }
-    const task = runManualModelSwitch(targetModel, targetEffort);
-    syncManualModelButtonBusyState(true);
-    try {
-      const result = await task;
-      if (!result?.ok) toast(manualModelButtonErrorMessage(result, label));
-      else if (!result.menuClosed) toast(`${label} 적용 완료 · 메뉴 닫힘 미확인`);
-    } catch (error) {
-      console.error('[ChatGPT Tweaks] manual model button failed', error);
-      toast(`${label} 전환 중 오류가 발생했습니다.`);
-    } finally {
-      syncManualModelButtonBusyState(manualModelSwitchBusy);
-    }
-  }
-
   function keepComposerFocusOnMouseDown(event) {
     if (event.button !== 0 || !isChatSurface()) return;
     const editor = composerAnchor();
     if (editor?.contains(document.activeElement)) event.preventDefault();
-  }
-
-  function ensureManualModelButton(id, label, targetModel, targetEffort, switchLabel = `${label}로 전환`) {
-    let button = document.getElementById(id);
-    if (!button) {
-      button = document.createElement('button');
-      button.id = id;
-      button.type = 'button';
-      button.textContent = label;
-      button.setAttribute('aria-label', switchLabel);
-      button.title = switchLabel;
-      button.addEventListener('mousedown', keepComposerFocusOnMouseDown);
-      button.addEventListener('click', event => {
-        void handleManualModelButtonClick(event, targetModel, targetEffort, label);
-      });
-    }
-    return button;
   }
 
   function ensureZipButton() {
@@ -1175,18 +663,12 @@
     }
 
     const zipButton = ensureZipButton();
-    const modelLButton = ensureManualModelButton(`${APP}-model-l-button`, 'L', 'GPT-6.2', 'instant', 'GPT-6.2 Instant로 전환');
-    const modelHButton = ensureManualModelButton(`${APP}-model-h-button`, 'H', 'GPT-6.2', 'high', 'GPT-6.2 High로 전환');
-    const controls = [zipButton, modelLButton, modelHButton];
-    controls.forEach((button, index) => {
-      const current = slot.children[index];
-      if (current !== button) slot.insertBefore(button, current || null);
-    });
+    if (slot.firstElementChild !== zipButton) slot.insertBefore(zipButton, slot.firstElementChild);
+    // Remove stale extension-owned shortcut buttons after an extension reload.
     for (const child of [...slot.children]) {
-      if (!controls.includes(child)) child.remove();
+      if (child !== zipButton) child.remove();
     }
     syncZipButtonState();
-    syncManualModelButtonBusyState();
   }
 
   function setSurface(next) {
@@ -1267,7 +749,6 @@
       #${APP}-quick-model-slot{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;margin-inline-start:2px;pointer-events:auto}
       #${APP}-quick-model-slot>button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;height:28px;min-height:28px;max-height:28px;width:28px;min-width:28px;max-width:28px;padding:0;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111;font:600 12px/1 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.08);white-space:nowrap}
       #${APP}-zip-mode-button[data-active="true"]{background:#d9f99d;border-color:#a3e635;color:#1a2e05}
-      #${APP}-quick-model-slot>button:disabled{opacity:.55;cursor:progress}
       #${APP}-quick-model-slot>button:not(:disabled):hover{filter:brightness(.97)}
       #${APP}-quick-model-slot>button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
       #${APP}-toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:2147483646;padding:9px 12px;border-radius:9px;background:#111;color:#fff;font:13px/1.35 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.28);display:none;max-width:min(680px,90vw)}
@@ -2314,8 +1795,229 @@
     ensureMenuOverlays();
   }
 
+  // Dots panels are independent of Chat features and never reorder or hide activity rows.
+  // Act only on unambiguous, visible native disclosures with an explicit current state.
+  const DOTS_PANEL_CONTROLS = 'button,summary';
+  const DOTS_PANEL_BOUNDARY = '[role="group"],[role="region"],section';
+  const DOTS_PANEL_EXCLUDED = '.message-list,.message-row,.messages-scroll,.conversation-footer,.reply-chain-host,.reply-chain-panel,.composer-wrap,[role="dialog"],[contenteditable="true"]';
+  const dotsPanelRules = {
+    summary: {setting:'dotsAutoSummary', wanted:true, label:/^(요약(?: (?:보기|열기|닫기|숨기기))?|Summary(?: (?:open|close|show|hide))?|(?:Show|Hide|Open|Close) summary)$/i},
+    completed: {setting:'dotsCollapseCompleted', wanted:false, label:/^(완료(?:된 활동| 활동)?|Completed(?: activities)?)(?:\s*\(?\d+\)?\s*개?)?$/i},
+  };
+  const dotsPanelManual = new Set();
+  // A failed click must not be retried on unrelated mutations. New routes can
+  // get a fresh default, without discarding this tab's explicit user choice.
+  let dotsPanelRoute = '';
+  let dotsPanelAttempted = new Set();
+  let dotsPanelObserver = null, dotsPanelFrame = 0, dotsPanelStopTimer = 0;
+  let dotsPanelMountWindowUsed = false;
+  let dotsPanelSettingsStamp = '';
+  function dotsPanelPending() {
+    return Object.entries(dotsPanelRules).some(([kind,rule]) =>
+      state.settings[rule.setting] !== false && !dotsPanelManual.has(kind) && !dotsPanelAttempted.has(kind));
+  }
+  function stopDotsPanelObserver() {
+    dotsPanelObserver?.disconnect();
+    dotsPanelObserver = null;
+    clearTimeout(dotsPanelStopTimer);
+    dotsPanelStopTimer = 0;
+  }
+  function resetDotsPanelRoute() {
+    if (dotsPanelRoute === location.pathname) return;
+    stopDotsPanelObserver();
+    dotsPanelRoute = location.pathname;
+    dotsPanelAttempted = new Set();
+    dotsPanelMountWindowUsed = false;
+  }
+  const panelName = node => (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').replace(/\s+/g,' ').trim();
+  function dotsPanelRegionName(p) {
+    return (p.getAttribute('aria-label') || (p.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map(id => document.getElementById(id)?.textContent || '').join(' ')).trim();
+  }
+  function dotsPanelLandmark(node, role, label) {
+    for (let p = node.parentElement; p; p = p.parentElement) {
+      if (p.matches(role) && label.test(dotsPanelRegionName(p))) return p;
+    }
+    return null;
+  }
+  function dotsPanelControlState(node, kind) {
+    if (node.matches('summary') && node.parentElement?.matches('details') &&
+        node.parentElement.querySelector(':scope > summary') === node) return node.parentElement.open;
+    const value = node.getAttribute('aria-expanded') ?? (kind === 'summary' ? node.getAttribute('aria-pressed') : null);
+    if (value === 'true' || value === 'false') return value === 'true';
+    const targetId = node.getAttribute('aria-controls');
+    const target = targetId ? document.getElementById(targetId) : null;
+    if (target && node.closest(DOTS_PANEL_BOUNDARY)?.contains(target)) {
+      if (target.hidden || target.getAttribute('aria-hidden') === 'true') return false;
+      if (target.matches('[role="list"],ul,ol') && target.getClientRects().length) return true;
+    }
+    // Actual activity AX tree contains a heading "완료" and its disclosure.
+    // If native ARIA state is absent, only accept an explicitly associated
+    // heading and its own, visible list. Never treat a neighbouring list as theirs.
+    if (kind !== 'completed') return null;
+    const heading = node.closest('h1,h2,h3,h4,h5,h6,[role="heading"]');
+    if (!heading || !dotsPanelRules.completed.label.test(panelName(heading))) return null;
+    const group = heading.parentElement;
+    if (!group || group.matches(DOTS_PANEL_BOUNDARY) ||
+        group.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]').length !== 1) return null;
+    const list = [...group.children].filter(el => el.matches('[role="list"],ul,ol'));
+    if (list.length !== 1 || !(heading.compareDocumentPosition(list[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
+    if (list[0].hidden || list[0].getAttribute('aria-hidden') === 'true') return false;
+    return list[0].getClientRects().length ? true : null;
+  }
+
+  function findDotsPanelControl(kind, allowUnknown = false) {
+    if (!isDotsScreenRoute()) return null;
+    const rule = dotsPanelRules[kind];
+    const rootSelector = kind === 'summary'
+      ? '[role="group"][aria-label],[role="group"][aria-labelledby]'
+      : '[role="region"][aria-label],[role="region"][aria-labelledby],section[aria-label],section[aria-labelledby]';
+    const rootLabel = kind === 'summary' ? /^dot 제어$|^dot controls$/i : /^활동 내역$|^Activity history$/i;
+    const roots = [...document.querySelectorAll(rootSelector)].filter(root => rootLabel.test(dotsPanelRegionName(root)));
+    const controls = new Set(roots.flatMap(root => [...root.querySelectorAll(DOTS_PANEL_CONTROLS)]));
+    const matches = [...controls].filter(node => {
+      if (node.closest(DOTS_PANEL_EXCLUDED) ||
+          node.closest('[hidden],[inert],[aria-hidden="true"]') || node.matches(':disabled,[aria-disabled="true"]')) return false;
+      const namedRegion = kind === 'summary'
+        ? dotsPanelLandmark(node,'[role="group"]',/^dot 제어$|^dot controls$/i)
+        : dotsPanelLandmark(node,'[role="region"],section',/^활동 내역$|^Activity history$/i);
+      if (!namedRegion || (kind === 'completed' &&
+        !dotsPanelLandmark(namedRegion,'[role="region"],section',/^dot 패널$|^dot panel$/i))) return false;
+      if (!rule.label.test(panelName(node)) || (!allowUnknown && dotsPanelControlState(node, kind) === null)) return false;
+      const style = getComputedStyle(node);
+      return style.visibility === 'visible' && style.display !== 'none' && !!node.getClientRects().length;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function syncDotsPanels() {
+    if (!isDotsScreenRoute() || document.visibilityState === 'hidden') return;
+    resetDotsPanelRoute();
+    // Defer while the user edits or holds a selection; never move their focus.
+    if (document.activeElement?.closest?.('input,textarea,[contenteditable="true"]') ||
+        document.getSelection()?.isCollapsed === false) return;
+    for (const [kind,rule] of Object.entries(dotsPanelRules)) {
+      if (state.settings[rule.setting] === false || dotsPanelManual.has(kind) || dotsPanelAttempted.has(kind)) continue;
+      const node = findDotsPanelControl(kind);
+      if (!node) continue;
+      const current = dotsPanelControlState(node, kind);
+      if (current === null) continue;
+      // Remember the attempt before clicking, including when state is already
+      // correct. The native control and subsequent manual changes stay intact.
+      dotsPanelAttempted.add(kind);
+      if (current !== rule.wanted) node.click();
+    }
+    if (!dotsPanelPending()) stopDotsPanelObserver();
+  }
+
+  function scheduleDotsPanels() {
+    if (dotsPanelFrame || !isDotsScreenRoute() || document.visibilityState === 'hidden') return;
+    resetDotsPanelRoute();
+    if (!dotsPanelPending()) { stopDotsPanelObserver(); return; }
+    if (dotsPanelMountWindowUsed && !dotsPanelObserver) return;
+    dotsPanelFrame = requestAnimationFrame(() => {
+      dotsPanelFrame = 0;
+      syncDotsPanels();
+    });
+  }
+
+  function refreshDotsPanels() {
+    for (const [kind,rule] of Object.entries(dotsPanelRules)) {
+      if (state.settings[rule.setting] === false) dotsPanelAttempted.delete(kind);
+    }
+    if (!isDotsScreenRoute() || !Object.values(dotsPanelRules).some(rule => state.settings[rule.setting] !== false)) {
+      stopDotsPanelObserver();
+      cancelAnimationFrame(dotsPanelFrame);
+      dotsPanelFrame = 0;
+      if (!isDotsScreenRoute()) dotsPanelRoute = '';
+      return;
+    }
+    resetDotsPanelRoute();
+    const stamp = Object.values(dotsPanelRules).map(rule => state.settings[rule.setting] !== false).join(',');
+    if (stamp !== dotsPanelSettingsStamp) {
+      dotsPanelSettingsStamp = stamp;
+      stopDotsPanelObserver();
+      dotsPanelMountWindowUsed = false;
+    }
+    if (!dotsPanelPending()) { stopDotsPanelObserver(); return; }
+    if (document.visibilityState === 'hidden') { stopDotsPanelObserver(); return; }
+    if (!dotsPanelObserver && !dotsPanelMountWindowUsed && document.body) {
+      dotsPanelMountWindowUsed = true;
+      dotsPanelObserver = new MutationObserver(records => {
+        // Avoid scanning/rendering history, and ignore text/composer streaming.
+        for (const record of records) {
+          const host = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+          if (!host || host.closest(DOTS_PANEL_EXCLUDED)) continue;
+          if (record.type === 'attributes') {
+            if (host.matches(DOTS_PANEL_CONTROLS + ',details') || host.matches(DOTS_PANEL_BOUNDARY)) {
+              scheduleDotsPanels(); return;
+            }
+          } else if ([...record.addedNodes,...record.removedNodes].some(node =>
+            node.nodeType === 1 && !node.closest(DOTS_PANEL_EXCLUDED) &&
+            (node.matches(DOTS_PANEL_CONTROLS + ',' + DOTS_PANEL_BOUNDARY) ||
+             node.querySelector(DOTS_PANEL_CONTROLS + ',' + DOTS_PANEL_BOUNDARY)))) {
+            scheduleDotsPanels(); return;
+          }
+        }
+      });
+      dotsPanelObserver.observe(document.body,{subtree:true,childList:true,attributes:true,
+        attributeFilter:['aria-expanded','aria-pressed','aria-label','title','open','hidden','aria-hidden']});
+      // Only observe the short initial mount window. Never watch streaming history indefinitely.
+      dotsPanelStopTimer = setTimeout(stopDotsPanelObserver, 8000);
+    }
+    scheduleDotsPanels();
+  }
+
+  function installDotsPanelHooks() {
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || !isDotsScreenRoute()) return;
+      const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+      if (!target) return;
+      const clicked = target.closest(DOTS_PANEL_CONTROLS + ',button');
+      if (!clicked || clicked.closest(DOTS_PANEL_EXCLUDED)) return;
+      const name = panelName(clicked);
+      if (/^(?:.+의 프로필 닫기|Close .+'s profile|Close profile)$/i.test(name) &&
+          dotsPanelLandmark(clicked,'[role="region"],section',/^dot 패널$|^dot panel$/i)) {
+        dotsPanelManual.add('summary');
+      }
+      if (/^(활동|Activity|Activities)$/i.test(name) &&
+          dotsPanelLandmark(clicked,'[role="region"],section',/^dot 패널$|^dot panel$/i)) {
+        // User explicitly switched to Activity; allow one bounded mount check.
+        dotsPanelMountWindowUsed = false;
+        setTimeout(refreshDotsPanels, 0);
+      }
+      for (const kind of Object.keys(dotsPanelRules)) {
+        if (!dotsPanelRules[kind].label.test(name) && (kind !== 'summary' || !/^(요약 닫기|Close summary|닫기|Close)$/i.test(name))) continue;
+        const control = findDotsPanelControl(kind, true);
+        if (control && (control === target || control.contains(target))) {
+          dotsPanelManual.add(kind);
+          if (kind === 'summary' && dotsPanelPending()) {
+            dotsPanelMountWindowUsed = false;
+            setTimeout(refreshDotsPanels, 0);
+          }
+        }
+        // Explicit close affordance inside the exact region linked to the
+        // summary disclosure is also a manual choice. Don't conflate dialogs.
+        if (kind !== 'summary' || !control) continue;
+        const id = control.getAttribute('aria-controls');
+        const region = id ? document.getElementById(id) : (/^(요약 닫기|Close summary)$/i.test(name) ?
+          dotsPanelLandmark(target,'[role="region"],section',/^dot 패널$|^dot panel$/i) : null);
+        const close = target.closest('button');
+        if (region && close && region.contains(close) && !close.closest(DOTS_PANEL_EXCLUDED) &&
+            /^(요약 닫기|Close summary|닫기|Close)$/i.test(panelName(close))) dotsPanelManual.add(kind);
+      }
+    }, true);
+    document.addEventListener('focusout', scheduleDotsPanels, true);
+    document.addEventListener('visibilitychange', refreshDotsPanels, true);
+    addEventListener('popstate', refreshDotsPanels);
+    addEventListener('pageshow', refreshDotsPanels);
+    window.navigation?.addEventListener('currententrychange', refreshDotsPanels);
+    refreshDotsPanels();
+  }
+
   function applyAll() {
     if (!document.body) return;
+    refreshDotsPanels();
     if (!isChatSurface()) {
       deactivateChatFeatures();
       return;
@@ -2417,8 +2119,170 @@
     }
   }
 
+  // Optional, review-only new-chat default: no observer, recurring scan or model-family switch.
+  const INSTANT_PICKER = /^(?:ChatGPT 모델 선택|ChatGPT model selection|ChatGPT model selector)$/i;
+  const INSTANT_CHAT = /^\/c\/[a-z0-9_-]+\/?$/i;
+  const instantName = node => node.getAttribute('aria-label') || textOf(node);
+  const instantSolLevel = label => {
+    const match = /^(?:GPT[- ]?)?6\.2\s+Sol\s*(Instant|Medium|High|중간|보통|높음)$/i.exec(label);
+    const name = (match?.[1] || '').toLowerCase();
+    return /^(medium|중간|보통)$/.test(name) ? 2 : /^(high|높음)$/.test(name) ? 3 : /^(instant)$/.test(name) ? 1 : 0;
+  };
+  function instantBlankUrl(url) {
+    return url.origin === location.origin && url.pathname === '/' && !url.search && !url.hash;
+  }
+  function instantComposer() {
+    if (!instantBlankUrl(new URL(location.href)) || document.visibilityState !== 'visible') return null;
+    // Live Work evidence overrides the ordinary composer fallback.
+    if ((surfaceFromComposerModeGroup() || activeSurfaceFromDom()) === 'work' ||
+        surfaceFromRoute() === 'work' || !isChatSurface()) return null;
+    if (document.querySelector('[data-message-author-role], [data-testid^="conversation-turn-"]')) return null;
+    const temporary = [...document.querySelectorAll('button[aria-pressed="true"],button[data-state="on"],button[aria-checked="true"]')]
+      .some(button => /^(?:Temporary chat|임시 채팅)$/i.test(instantName(button)));
+    if (temporary) return null;
+    const editor = composerAnchor();
+    const host = composerControlHost();
+    if (!editor || !host || !host.contains(editor) || !editor.closest('main,[role="main"]') ||
+        String(editor.value ?? editor.textContent ?? '').replace(/[\s\u200b]/g, '') ||
+        host.querySelector('input[type="file"]')?.files?.length ||
+        host.querySelector('[data-testid*="attachment" i],[data-testid*="file-chip" i]')) return null;
+    const triggers = [...host.querySelectorAll('button[aria-haspopup="menu"]')].filter(button =>
+      INSTANT_PICKER.test(instantName(button)) && button.type === 'button' && button.id && visible(button) &&
+      !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+    return triggers.length === 1 ? {editor, trigger:triggers[0]} : null;
+  }
+  function instantOwnedMenu(trigger) {
+    const menus = [...document.querySelectorAll('[role="menu"]')].filter(menu => visible(menu) &&
+      menu.getAttribute('data-state') !== 'closed' &&
+      (menu.id && menu.id === trigger.getAttribute('aria-controls') ||
+       (menu.getAttribute('aria-labelledby') || '').split(/\s+/).includes(trigger.id)) &&
+      INSTANT_PICKER.test(menu.getAttribute('aria-label') || instantName(trigger)));
+    return menus.length === 1 ? menus[0] : null;
+  }
+  function instantPower(menu) {
+    const controls = [...menu.querySelectorAll('[role="menuitem"],[role="slider"]')].filter(node =>
+      /^(?:Power|파워)$/i.test(instantName(node)) && visible(node) &&
+      !node.matches(':disabled,[aria-disabled="true"]') && !node.closest('[inert],[hidden]'));
+    if (controls.length !== 1 ||
+        !/왼쪽\s*및\s*오른쪽\s*화살표\s*키로\s*파워를\s*조정하세요|(?:left and right|left or right) arrow keys.{0,30}power/i.test(menu.textContent || '')) return null;
+    const matches = [...menu.querySelectorAll('[role="status"],[aria-live="polite"]')].map(textOf)
+      .map(text => /^(Instant|Medium|High|중간|보통|높음),\s*(?:5개 중 ([1-3])번째|([1-3]) of 5)\.?$/i.exec(text))
+      .filter(Boolean);
+    if (matches.length !== 1) return null;
+    const label = matches[0][1];
+    const index = Number(matches[0][2] || matches[0][3]);
+    if (instantSolLevel('6.2 Sol ' + label) !== index) return null;
+    return {control:controls[0], index};
+  }
+  function installNewChatInstant() {
+    const nav = window.navigation;
+    let lastEntry = null, pendingClick = null, activeAttempt = null;
+    const arm = (entry, oldEditor = null) => {
+      if (!entry || lastEntry === entry || !instantBlankUrl(new URL(location.href))) return;
+      lastEntry = entry;
+      const controller = new AbortController();
+      activeAttempt?.abort();
+      activeAttempt = controller;
+      const cancel = event => { if (event.isTrusted) controller.abort(); };
+      const opts = {capture:true, signal:controller.signal};
+      for (const type of ['pointerdown','keydown','beforeinput','compositionstart']) document.addEventListener(type,cancel,opts);
+      window.addEventListener('pagehide',cancel,opts);
+      document.addEventListener('visibilitychange',() => {
+        if (document.visibilityState !== 'visible') controller.abort();
+      },opts);
+      const started = performance.now();
+      const valid = () => !controller.signal.aborted && lastEntry === entry && state.settings.newChatInstant === true &&
+        instantBlankUrl(new URL(location.href)) && document.visibilityState === 'visible';
+      const wait = async (read, max) => {
+        const until = Math.min(started + 1850, performance.now() + max);
+        while (valid() && performance.now() <= until) {
+          const value = read();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 35));
+        }
+        return null;
+      };
+      void (async () => {
+        let context = null, owned = null, previousFocus = null;
+        try {
+          await settingsReady;
+          if (!valid()) return;
+          context = await wait(() => {
+            if (!isChatSurface()) refreshSurface();
+            const next = instantComposer();
+            return next && next.editor !== oldEditor ? next : null;
+          },850);
+          if (!context || !valid()) return;
+          const {editor,trigger} = context;
+          const initial = instantSolLevel(textOf(trigger));
+          if (initial < 2 || trigger.getAttribute('aria-expanded') !== 'false' || instantOwnedMenu(trigger)) return;
+          const same = () => valid() && editor.isConnected && trigger.isConnected &&
+            (() => { const current = instantComposer(); return context.editor === current?.editor && context.trigger === current?.trigger; })();
+          previousFocus = document.activeElement;
+          if (previousFocus && previousFocus !== document.body && previousFocus !== document.documentElement &&
+              !editor.contains(previousFocus)) return;
+          if (!same()) return;
+          trigger.click();
+          owned = await wait(() => same() && instantOwnedMenu(trigger),350);
+          if (!owned) return;
+          const read = () => same() && instantOwnedMenu(trigger) === owned && instantPower(owned);
+          let power = read();
+          if (!power || power.index !== initial) return;
+          for (let index = initial; index > 1; index--) {
+            if (!same() || instantOwnedMenu(trigger) !== owned || !power.control.isConnected) return;
+            power.control.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',code:'ArrowLeft',bubbles:true,cancelable:true}));
+            power = await wait(() => {
+              const next = read();
+              const displayed = textOf(trigger);
+              return next?.index === index - 1 && (instantSolLevel(displayed) === index - 1 || index === 2 && /^Instant$/i.test(displayed)) ? next : null;
+            },250);
+            if (!power) return;
+          }
+        } catch {
+          // Unsupported or changed native controls are left alone.
+        } finally {
+          // No Escape/focus on user takeover or after leaving this entry.
+          if (valid() && context && owned && instantOwnedMenu(context.trigger) === owned) {
+            const active = document.activeElement;
+            owned.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
+            if (context.editor.contains(previousFocus) && !instantOwnedMenu(context.trigger) &&
+                (!active || active === document.body || owned.contains(active) || context.trigger.contains(active)) &&
+                context.editor.isConnected) previousFocus.focus?.({preventScroll:true});
+          }
+          controller.abort();
+          if (activeAttempt === controller) activeAttempt = null;
+        }
+      })();
+    };
+    document.addEventListener('click',event => {
+      pendingClick = null;
+      if (!event.isTrusted || state.settings.newChatInstant !== true || event.button || event.ctrlKey ||
+          event.shiftKey || event.altKey || event.metaKey || !isChatSurface()) return;
+      if (location.pathname !== '/' && !INSTANT_CHAT.test(location.pathname)) return;
+      const button = event.target?.closest?.('button,a[href]');
+      if (!button || isOwnedNode(button) || !button.closest('nav,[role="navigation"]') ||
+          !/^(?:New chat|새 채팅|프로젝트에 속하지 않은 새 채팅 시작)$/i.test(instantName(button))) return;
+      if (button.matches('a') && !instantBlankUrl(new URL(button.href,location.href))) return;
+      pendingClick = {href:location.href, at:performance.now(), editor:location.pathname === '/' ? composerAnchor() : null};
+    },true);
+    nav?.addEventListener('currententrychange',event => {
+      activeAttempt?.abort();
+      const click = pendingClick;
+      pendingClick = null;
+      const entry = nav.currentEntry?.key;
+      if (!entry || event.navigationType !== 'push' || event.from?.key === entry ||
+          state.settings.newChatInstant !== true || !click || click.href !== event.from?.url ||
+          performance.now() - click.at > 850) return;
+      arm(entry,click.editor);
+    });
+    if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
+      arm(nav?.currentEntry?.key || 'initial-document');
+    }
+  }
+
   function startEarly() {
     settingsReady = Promise.resolve().then(setupCrossTabSync);
+    installNewChatInstant();
     void settingsReady.then(() => {
       publishAttachmentSettings();
       refreshSurface();
@@ -2434,6 +2298,7 @@
     applyAll();
     startScopedMutationObservers();
     installScreenOptimizationInteractionHooks();
+    installDotsPanelHooks();
     let overlayPositionFrame = 0;
     const syncOverlayPositions = () => {
       if (!isChatSurface() || document.visibilityState !== 'visible' || overlayPositionFrame) return;
@@ -2532,12 +2397,9 @@
   }
 
   // Explicit popup request only. Return bounded feature checks, not HTML,
-  // conversation text, identifiers, URLs, raw settings or a model catalog.
+  // conversation text, identifiers, URLs or raw settings.
   function diagnosticSnapshot() {
     const chat = isChatSurface();
-    const trigger = chat ? findManualModelTrigger() : null;
-    const effort = trigger?.getAttribute('data-selected-reasoning-effort');
-    const label = textOf(trigger);
     return {
       ok: true,
       version: VERSION,
@@ -2546,10 +2408,6 @@
       navigationTracking: typeof window.navigation?.addEventListener === 'function',
       composer: chat ? !!composerControlHost() : null,
       toolbar: chat ? !!document.getElementById(APP + '-quick-model-slot') : null,
-      modelPicker: chat ? !!trigger : null,
-      modelLabel: /^GPT-\d+(?:\.\d+)?(?: (?:Sol|Mini|Pro))?(?: (?:Instant|Medium|High|Extra High))?$/i.test(label) ? label : null,
-      modelEffort: effort === 'none' ? 'instant' : ['instant','medium','high','extra-high','extra_high','xhigh'].includes(effort) ? effort : null,
-      modelSwitchBusy: chat ? manualModelSwitchBusy : null,
     };
   }
 

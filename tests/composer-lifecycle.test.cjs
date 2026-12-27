@@ -7,7 +7,7 @@ const {spawn, spawnSync} = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 
-test("composer controls keep Z → L → H across ordinary, project and Work/Chat transitions", {
+test("composer controls keep Z across ordinary, project and Work/Chat transitions", {
   skip: process.env.RUN_BROWSER_TEST !== "1" && "Run in dedicated Chromium browser gate",
   timeout: 90000
 }, async t => {
@@ -43,6 +43,12 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
       "--no-proxy-server","--host-resolver-rules=MAP chatgpt.com 127.0.0.1"
     ]});
     const context=await browser.newContext({ignoreHTTPSErrors:true});
+    await context.route("https://chatgpt.com:"+port+"/**", route => {
+      const pathname=new URL(route.request().url()).pathname;
+      return route.fulfill(pathname==="/tweaks.js"
+        ? {contentType:"application/javascript",body:fs.readFileSync(tweaksPath,"utf8")}
+        : {contentType:"text/html; charset=utf-8",body:fs.readFileSync(fixturePath,"utf8")});
+    });
 
     async function assertControlsAttached(page) {
       try {
@@ -52,7 +58,7 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
           const order=[...(slot?.children||[])].map(node=>node.id);
           return !!(plus&&slot&&plus.nextElementSibling===slot&&
             JSON.stringify(order)===JSON.stringify([
-              "cgpui-zip-mode-button","cgpui-model-l-button","cgpui-model-h-button"
+              "cgpui-zip-mode-button"
             ]));
         },null,{timeout:6000});
       } catch (error) {
@@ -72,11 +78,11 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
       }
       assert.equal(await page.locator("#cgpui-quick-model-slot").count(),1);
       assert.equal(await page.locator("#cgpui-zip-mode-button").count(),1);
-      assert.equal(await page.locator("#cgpui-model-l-button").count(),1);
-      assert.equal(await page.locator("#cgpui-model-h-button").count(),1);
+      assert.equal(await page.locator("#cgpui-model-l-button").count(),0);
+      assert.equal(await page.locator("#cgpui-model-h-button").count(),0);
     assert.equal(await page.locator("#cgpui-model-56h-button").count(),0);
       const sizes=await page.locator("#cgpui-quick-model-slot").evaluate(slot=>({gap:getComputedStyle(slot).columnGap,buttons:[...slot.children].map(button=>{const r=button.getBoundingClientRect();return [r.width,r.height,getComputedStyle(button).borderRadius]})}));
-      assert.deepEqual(sizes,{gap:"4px",buttons:[[28,28,"8px"],[28,28,"8px"],[28,28,"8px"],[28,28,"8px"]]});
+      assert.deepEqual(sizes,{gap:"4px",buttons:[[28,28,"8px"]]});
     }
 
     // Direct new-chat load with a delayed current-style ProseMirror/unified composer.
@@ -107,8 +113,8 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
     const afterRepeat=await direct.evaluate(()=>({...window.__observerStats}));
     assert.ok(afterRepeat.active<=baseline.active+2,JSON.stringify({baseline,afterRepeat}));
     assert.equal(await direct.locator("#cgpui-zip-mode-button").count(),1);
-    assert.equal(await direct.locator("#cgpui-model-l-button").count(),1);
-    assert.equal(await direct.locator("#cgpui-model-h-button").count(),1);
+    assert.equal(await direct.locator("#cgpui-model-l-button").count(),0);
+    assert.equal(await direct.locator("#cgpui-model-h-button").count(),0);
     assert.equal(await direct.locator("#cgpui-model-56h-button").count(),0);
     assert.equal(await direct.locator("#cgpui-quick-model-slot").count(),1);
     assert.deepEqual(errors,[]);
@@ -120,7 +126,7 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
       maxActive:afterRepeat.maxActive,
       observersCreated:afterRepeat.created,
       createdDelta:afterRepeat.created-baseline.created,
-      controls:{zip:1,modelL:1,modelH:1},
+      controls:{zip:1,modelL:0,modelH:0},
       errors:errors.length
     }));
     await direct.close();
@@ -145,6 +151,8 @@ test("composer controls keep Z → L → H across ordinary, project and Work/Cha
     await assertControlsAttached(project);
     await project.waitForFunction(()=>document.querySelector("#project-composer-shell")?.getAttribute("data-cgpui-project-composer")==="1");
     assert.equal(await project.locator("form").count(),0);
+    await project.evaluate(()=>document.querySelector('[data-composer-navigation-target="reasoning"]')?.remove());
+    await assertControlsAttached(project);
     assert.equal(await project.locator("#project-composer-shell [data-cgpui-project-editor='1']").count(),1);
     // Source editor outside the project shell cannot own the controls.
     await project.evaluate(()=>{

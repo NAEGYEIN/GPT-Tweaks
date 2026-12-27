@@ -34,7 +34,7 @@ test("popup renders a compact consistent UI with only 1000/2500/5000 TXT choices
     }));
     assert.deepEqual(layout.options,["1000","2500","5000"]);
     assert.equal(await page.locator("#pasteTextThreshold option").count(),3);
-    assert.deepEqual(layout.checks,[[18,18],[18,18],[18,18],[18,18]]);
+    assert.deepEqual(layout.checks,[[18,18],[18,18],[18,18],[18,18],[18,18],[18,18]]);
     assert.equal(layout.width,340);
     assert.equal(await page.locator("#pasteTextThreshold").inputValue(),"1000");
     await page.locator("#pasteTextThreshold").selectOption("5000");

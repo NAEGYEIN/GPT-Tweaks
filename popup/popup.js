@@ -4,6 +4,9 @@ const APP = "chatgpt-tweaks";
 const $ = (id) => document.getElementById(id);
 const controls = {
   screenOptimization: $("screenOptimization"),
+  dotsAutoSummary: $("dotsAutoSummary"),
+  dotsCollapseCompleted: $("dotsCollapseCompleted"),
+  newChatInstant: $("newChatInstant"),
   newChatLink: $("newChatLink"),
   menuLinks: $("menuLinks"),
 
@@ -59,6 +62,9 @@ function render(snapshot) {
   state = snapshot;
   const settings = snapshot.settings || {};
   controls.screenOptimization.checked = settings.screenOptimization !== false;
+  controls.dotsAutoSummary.checked = settings.dotsAutoSummary !== false;
+  controls.dotsCollapseCompleted.checked = settings.dotsCollapseCompleted !== false;
+  controls.newChatInstant.checked = settings.newChatInstant === true;
   controls.newChatLink.checked = !!settings.newChatLink;
   controls.menuLinks.checked = !!settings.menuLinks;
   controls.pasteTextThreshold.value = String(settings.pasteTextThreshold);
@@ -137,7 +143,7 @@ async function savePatch(patch) {
   }
 }
 
-for (const key of ["screenOptimization", "newChatLink", "menuLinks"]) {
+for (const key of ["screenOptimization", "newChatLink", "menuLinks", "dotsAutoSummary", "dotsCollapseCompleted", "newChatInstant"]) {
   controls[key].addEventListener("change", () => patch({ [key]: controls[key].checked }));
 }
 
@@ -233,11 +239,7 @@ function formatDiagnostic(report) {
     ...(report.dotsOptimization ? ["닷츠 화면 최적화: " + (dotsReason[report.dotsOptimization.reason] || "미확인")] : []),
     "대화 이동 추적: " + flag(report.navigationTracking),
     "작성 영역: " + flag(report.composer),
-    "확장 버튼: " + flag(report.toolbar),
-    "모델 선택기: " + flag(report.modelPicker),
-    "모델 표시: " + (report.modelLabel || "미확인"),
-    "추론 수준: " + (report.modelEffort || "미확인"),
-    "모델 전환: " + (report.modelSwitchBusy === true ? "진행 중" : report.modelSwitchBusy === false ? "대기" : "해당 없음")
+    "ZIP 버튼: " + flag(report.toolbar)
   ].join("\n");
 }
 

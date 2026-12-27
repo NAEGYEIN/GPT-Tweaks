@@ -7,7 +7,7 @@ const {spawn, spawnSync} = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 
-test("three-button toolbar keeps zero automatic model work and hot-path performance gates", {
+test("ZIP-only toolbar keeps zero automatic model work and hot-path performance gates", {
   skip: process.env.RUN_BROWSER_TEST !== "1" && "Run in dedicated Chromium browser gate",
   timeout: 90000
 }, async () => {
@@ -43,8 +43,14 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
       "--no-proxy-server","--host-resolver-rules=MAP chatgpt.com 127.0.0.1"
     ]});
     const context=await browser.newContext({ignoreHTTPSErrors:true});
+    await context.route("https://chatgpt.com:"+port+"/**", route => {
+      const pathname=new URL(route.request().url()).pathname;
+      return route.fulfill(pathname==="/tweaks.js"
+        ? {contentType:"application/javascript",body:fs.readFileSync(tweaksPath,"utf8")}
+        : {contentType:"text/html; charset=utf-8",body:fs.readFileSync(fixturePath,"utf8")});
+    });
 
-    // ZIP and two manual model buttons are present; model UI stays untouched until a model button is clicked.
+    // Only ZIP is present; native model UI stays untouched.
     const page=await context.newPage();
     const errors=[];
     page.on("pageerror",e=>errors.push("pageerror: "+e.message));
@@ -66,10 +72,8 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
     assert.equal(toolbar.afterPlus,true);
     assert.deepEqual(toolbar.children,[
       "cgpui-zip-mode-button",
-      "cgpui-model-l-button",
-      "cgpui-model-h-button",
     ]);
-    assert.equal(toolbar.model6,true);
+    assert.equal(toolbar.model6,false);
     assert.equal(toolbar.model56,false);
     const buttonStyles=await page.locator("#cgpui-quick-model-slot > button").evaluateAll(buttons=>buttons.map(button=>{
       const style=getComputedStyle(button);
@@ -77,7 +81,7 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
       return {label:button.textContent, aria:button.getAttribute("aria-label"), title:button.title,
         width:rect.width,height:rect.height,padding:style.padding,font:style.font,radius:style.borderRadius};
     }));
-    assert.deepEqual(buttonStyles.map(b=>b.label),["Z","L","H"]);
+    assert.deepEqual(buttonStyles.map(b=>b.label),["Z"]);
     for (const button of buttonStyles) {
       assert.ok(button.aria && button.title);
       assert.equal(button.width,28);
@@ -283,7 +287,7 @@ test("three-button toolbar keeps zero automatic model work and hot-path performa
       const slot=document.getElementById("cgpui-quick-model-slot");
       return [plus?.nextElementSibling===slot,...[...(slot?.children||[])].map(x=>x.id)];
     });
-    assert.deepEqual(delayedOrder,[true,"cgpui-zip-mode-button","cgpui-model-l-button","cgpui-model-h-button"]);
+    assert.deepEqual(delayedOrder,[true,"cgpui-zip-mode-button"]);
     await delayed.close();
 
     assert.deepEqual(errors,[]);

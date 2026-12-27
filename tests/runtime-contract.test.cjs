@@ -15,9 +15,9 @@ const manifest = JSON.parse(read("manifest.json"));
 const pkg = JSON.parse(read("package.json"));
 
 test("runtime and build metadata stay aligned", () => {
-  assert.equal(manifest.version, "0.8.5");
+  assert.equal(manifest.version, "0.9.0");
   assert.equal(pkg.version, manifest.version);
-  assert.match(tweaks, /const VERSION = '0\.8\.5'/);
+  assert.match(tweaks, /const VERSION = '0\.9\.0'/);
   assert.match(build, /dist", "extension"/);
   assert.match(build, /path\.join\(root, "store", "assets"\)/);
   assert.doesNotMatch(build, /cws|release/i);
@@ -64,20 +64,15 @@ test("removed send and newline interception is not loaded", () => {
   assert.doesNotMatch(tweaks, /cgpuiKeyboardSettings|cgpui-keyboard-settings/);
 });
 
-test("current toolbar, manual model switch and incremental rendering remain", () => {
+test("ZIP toolbar and incremental rendering remain without model shortcuts", () => {
   for (const needle of [
-    "const MANUAL_MODEL_TRIGGER_SELECTOR",
-    "function validManualModelTarget(targetModel)",
-    "async function runManualModelSwitch(targetModel, targetEffort)",
-    "const controls = [zipButton, modelLButton, modelHButton]",
-    "ensureManualModelButton(`${APP}-model-l-button`, 'L', 'GPT-6.2', 'instant'",
-    "ensureManualModelButton(`${APP}-model-h-button`, 'H', 'GPT-6.2', 'high'",
+    "const zipButton = ensureZipButton()",
     "const screenOptimizationTurns = new Set()",
     "contain-intrinsic-block-size:auto 240px",
     "function processScreenOptimizationMutations(",
     "overlayPositionFrame = requestAnimationFrame"
   ]) assert.ok(tweaks.includes(needle), "missing current contract: " + needle);
-  assert.doesNotMatch(tweaks, /MANUAL_MODEL_TARGETS|scheduleManualModelRetry|setInterval\(runManualModel|modelLock/);
+  assert.doesNotMatch(tweaks, /MANUAL_MODEL|ManualModel|model-[lih]-button|modelLock/);
 });
 
 test("settings have one transactional authority and consumers do not fall back to legacy storage",()=>{

@@ -307,13 +307,13 @@ test("diagnostics run only on explicit popup action and recover from a disconnec
     if (message.type === "get-state") return snapshot();
     if (fail) return {ok: false};
     return {ok: true, version: "0.7.6", surface: "chat", navigationTracking: true,
-      composer: true, toolbar: true, modelPicker: true, modelLabel: "GPT-6 Medium",
-      modelEffort: "medium", modelSwitchBusy: false, dotsOptimization:{reason:"no-messages"}};
+      composer: true, toolbar: true, dotsOptimization:{reason:"no-messages"}};
   });
   assert.deepEqual(popup.messages, ["get-state"]);
   await popup.element("runDiagnostic").handlers.click();
   assert.deepEqual(popup.messages, ["get-state", "diagnostic-snapshot"]);
-  assert.match(popup.element("diagnosticResult").textContent, /GPT-6 Medium/);
+  assert.match(popup.element("diagnosticResult").textContent, /ZIP 버튼: 확인/);
+  assert.doesNotMatch(popup.element("diagnosticResult").textContent, /모델 선택기|모델 전환|추론 수준/);
   assert.match(popup.element("diagnosticResult").textContent, /과거 메시지를 안전하게 식별하지 못함/);
   assert.equal(popup.element("runDiagnostic").disabled, false);
   fail = true;
@@ -331,18 +331,17 @@ test("diagnostic snapshot outside Chat performs no model/composer inspection or 
   assert.equal(report.ok, true);
   assert.equal(report.surface, "unknown");
   assert.equal(report.composer, null);
-  assert.equal(report.modelPicker, null);
-  assert.equal(report.modelLabel, null);
-  assert.equal(report.modelEffort, null);
+  assert.equal(report.modelPicker, undefined);
+  assert.equal(report.modelLabel, undefined);
+  assert.equal(report.modelEffort, undefined);
   assert.equal(storage.writes, 0);
   assert.deepEqual(Object.keys(report).sort(), [
-    "ok","version","surface","navigationTracking","composer","toolbar","modelPicker",
-    "modelLabel","modelEffort","modelSwitchBusy"
+    "ok","version","surface","navigationTracking","composer","toolbar"
   ].sort());
 });
 
 
-test("Chat diagnostics inspect only on request and suppress unexpected model text", async () => {
+test("Chat diagnostics inspect only the composer and ZIP, never the native model picker", async () => {
   let reads = 0;
   const trigger = {
     id: "radix-test", isConnected: true, disabled: false,
@@ -362,7 +361,7 @@ test("Chat diagnostics inspect only on request and suppress unexpected model tex
   const document = {
     querySelectorAll(selector) {
       reads++;
-      if (selector.startsWith("button[data-composer-navigation-target")) return [trigger];
+      if (selector.includes("reasoning")) throw Error("diagnostic inspected the native picker");
       if (selector === '[data-composer-markdown][role="textbox"]') return [composer];
       return [];
     },
@@ -377,12 +376,12 @@ test("Chat diagnostics inspect only on request and suppress unexpected model tex
   assert.equal(report.surface, "chat");
   assert.equal(report.composer, true);
   assert.equal(report.toolbar, true);
-  assert.equal(report.modelPicker, true);
-  assert.equal(report.modelLabel, "GPT-6.2 High");
-  assert.equal(report.modelEffort, "high");
+  assert.equal(report.modelPicker, undefined);
+  assert.equal(report.modelLabel, undefined);
+  assert.equal(report.modelEffort, undefined);
   assert.ok(reads > 0);
   trigger.textContent = "unexpected personal text";
-  assert.equal((await runtime.request("diagnostic-snapshot")).modelLabel, null);
+  assert.equal((await runtime.request("diagnostic-snapshot")).modelLabel, undefined);
   assert.equal(storage.writes, 0);
 });
 
@@ -633,4 +632,27 @@ test("failed migration cannot overwrite the original; a later initialization can
   assert.equal(storage.migrations,1);
   assert.equal(storage.legacyValue,original);
   assert.equal(storage.writes,0);
+});
+
+
+test("Dots panel toggles default on and persist independently without altering existing settings", async () => {
+  const storage = makeStorage({menuLinks:false, pasteTextThreshold:2500, zipAutoMode:false});
+  const runtime = openRuntime(storage);
+  const first = (await runtime.request("get-state")).settings;
+  assert.equal(first.dotsAutoSummary,true);
+  assert.equal(first.dotsCollapseCompleted,true);
+  assert.equal((await runtime.request("patch-settings",{patch:{dotsAutoSummary:false}})).ok,true);
+  const afterSummary = (await openRuntime(storage).request("get-state")).settings;
+  assert.equal(afterSummary.dotsAutoSummary,false);
+  assert.equal(afterSummary.dotsCollapseCompleted,true);
+  assert.equal((await runtime.request("patch-settings",{patch:{dotsCollapseCompleted:false}})).ok,true);
+  const afterCompleted = (await openRuntime(storage).request("get-state")).settings;
+  assert.equal(afterCompleted.dotsAutoSummary,false);
+  assert.equal(afterCompleted.dotsCollapseCompleted,false);
+  assert.equal(afterCompleted.menuLinks,false);
+  assert.equal(afterCompleted.pasteTextThreshold,2500);
+  assert.equal(afterCompleted.zipAutoMode,false);
+  const popup = await openPopup(()=>snapshot(afterCompleted));
+  assert.equal(popup.element("dotsAutoSummary").checked,false);
+  assert.equal(popup.element("dotsCollapseCompleted").checked,false);
 });
