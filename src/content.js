@@ -979,7 +979,11 @@
     if (dotsAttachmentRoute() && files.length > 1) {
       // Before suppressing native paste, require a single owned, empty,
       // multi-file input supporting every possible output type.
-      if (files.length > 20 || !findUploadInput(root, zipProbe.concat(possibleNativeImages, nativeOtherFiles))) return false;
+      // Limit attachments presented to ChatGPT, not original images grouped
+      // into one archive. A native-capable image can either stay native or
+      // make a ZIP entry, so it never increases the output beyond source count.
+      var possibleAttachmentCount = Math.min(files.length, possibleNativeImages.length + nativeOtherFiles.length + 1);
+      if (possibleAttachmentCount > 20 || !findUploadInput(root, zipProbe.concat(possibleNativeImages, nativeOtherFiles))) return false;
     }
     if (!findUploadInput(root, zipProbe) ||
         (possibleNativeImages.length && !findImageUploadInput(root, possibleNativeImages)) ||

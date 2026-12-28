@@ -26,7 +26,15 @@ test('synthetic Dots: actual ZIP worker bytes, mixed batch and retained native f
  async function paste(data,checkBusy=false){return p.evaluate(async ({data,checkBusy})=>{
    const dt=new DataTransfer();
    if(data==='txt') dt.setData('text/plain','가'.repeat(1001));
-   else {
+   else if(data==='cap-zip'||data==='cap-drop'||data==='cap-native'){
+     for(let i=0;i<21;i++){
+       if(data==='cap-native'){
+         const png=new Uint8Array(64);
+         png.set([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,12,0,0,0,12]);
+         dt.items.add(new File([png],'screen-'+i+'.png',{type:'image/png'}));
+       }else dt.items.add(new File([new Uint8Array([i,2,3,4])],'file-'+i+'.webp',{type:'image/webp'}));
+     }
+   }else {
      if(data==='mix'){
        const png=new Uint8Array(64);png.set([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,12,0,0,0,12]);
        dt.items.add(new File([png],'screen.png',{type:'image/png'}));
@@ -34,7 +42,10 @@ test('synthetic Dots: actual ZIP worker bytes, mixed batch and retained native f
      }
      dt.items.add(new File([new Uint8Array([1,2,3,4])],'sample.webp',{type:'image/webp'}));
    }
-   const intercepted=!document.querySelector('[role=textbox]').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}));
+   const event=data==='cap-drop'
+     ? new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt})
+     : new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt});
+   const intercepted=!document.querySelector('[role=textbox]').dispatchEvent(event);
    if (checkBusy && intercepted && (await window.reloadSafety()).status !== 'busy') throw Error('pending attachment was not protected');
    return intercepted;
  },{data,checkBusy})}
@@ -51,5 +62,18 @@ test('synthetic Dots: actual ZIP worker bytes, mixed batch and retained native f
  assert.equal(await p.evaluate(()=>document.querySelector('input[type=file]').files.length),3);
  await p.evaluate(()=>{document.querySelector('input[type=file]').value='';window.retain=false});
  assert.ok(await paste('txt'));await p.waitForFunction(()=>results.length===4);assert.deepEqual(errs,[]);
+ // Source count and final attachments differ: one ZIP counts as one.
+ assert.equal(await paste('cap-native'),false);
+ for (const [i,kind] of ['cap-zip','cap-drop'].entries()){
+   assert.ok(await paste(kind));
+   await p.waitForFunction(n=>results.length===n,5+i);
+   const archived=await p.evaluate(n=>results[n],4+i);
+   assert.equal(archived.length,1);
+   assert.equal(archived[0].owner,'original');
+   const files=unzip(Uint8Array.from(archived[0].bytes));
+   assert.equal(Object.keys(files).length,21);
+   for(let j=0;j<21;j++)assert.deepEqual([...files['file-'+j+'.webp']],[j,2,3,4]);
+ }
+ assert.deepEqual(errs,[]);
  } finally {await b.close()}
 });
