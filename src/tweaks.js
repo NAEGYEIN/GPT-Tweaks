@@ -1822,6 +1822,10 @@
   let scopedMutationObserver = null;
   let composerLifecycleObserver = null;
   let composerLifecycleRoot = null;
+  const dotsComposerAttributeHosts = new Set();
+  const dotsComposerScope = 'form,[data-dot-composer][data-codex-composer-root],footer,[data-testid="composer"],[data-type="unified-composer"]';
+  const dotsComposerAttributes = ['disabled','readonly','aria-disabled','aria-readonly','contenteditable',
+    'role','aria-label','aria-labelledby','placeholder','hidden','inert','aria-hidden','open','style','class'];
 
   function composerLifecycleCandidate() {
     if (isProjectLanding()) return projectComposerContext()?.root || document.querySelector('main') || document.body;
@@ -1882,6 +1886,31 @@
       seen.add(root);
       try { scopedMutationObserver.observe(root, options); } catch {}
     };
+    dotsComposerAttributeHosts.clear();
+    if (attachmentDotsLocation() && currentSurface !== 'work') {
+      // A native composer can mount disabled and finish hydration via attributes
+      // alone. Watch only its bounded candidate controls and visibility ancestry,
+      // not the historical transcript or the entire document subtree.
+      const direct = node => {
+        if (!node || dotsComposerAttributeHosts.has(node)) return;
+        dotsComposerAttributeHosts.add(node);
+        observe(node,{childList:true,subtree:false,attributes:true,attributeFilter:dotsComposerAttributes});
+      };
+      for (const editor of document.querySelectorAll(nativeEditor + ',[role="textbox"][contenteditable],[data-dot-composer] [contenteditable]')) {
+        if (isOwnedNode(editor) || editor.closest('nav,aside') ||
+            !editor.closest('main,' + ownedDialog)) continue;
+        const host = editor.closest(dotsComposerScope);
+        if (!host || host.matches('body,html,main') ||
+            host.closest('nav,aside')) continue;
+        direct(editor);
+        // Include a disabled native plus: ownership recognition intentionally
+        // rejects it until it becomes usable.
+        for (const plus of host.querySelectorAll(PROJECT_PLUS_SELECTOR)) direct(plus);
+        for (let ancestor = host; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+          direct(ancestor);
+        }
+      }
+    }
     for (const root of document.querySelectorAll(`${NAV_SELECTOR},${SURFACE_HOST_SELECTOR},${EXPLORE_SELECTOR}`)) {
       observe(root, {
         childList:true, subtree:true, attributes:true,
@@ -2223,6 +2252,8 @@
     for (const mutation of mutations) {
       const host = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
       if (isOwnedNode(host)) continue;
+      if (mutation.type === 'attributes' && typeof dotsComposerAttributeHosts !== 'undefined' &&
+          dotsComposerAttributeHosts.has(host)) return true;
       // Plain text child-list changes inside the editor do not mount or
       // replace composer controls. Keep structural and attribute detection.
       if (mutation.type === 'childList' &&
@@ -2233,6 +2264,8 @@
       }
       if (host?.closest?.('form[data-chatgpt-composer],form[data-type="unified-composer"],[data-testid*="composer" i],#thread-bottom')) return true;
       if (mutation.type !== 'childList') continue;
+      if (typeof dotsComposerAttributeHosts !== 'undefined' &&
+          (dotsComposerAttributeHosts.has(host) || dotsComposerAttributeHosts.has(host?.closest?.(dotsComposerScope)))) return true;
       for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
         if (node.nodeType !== 1 || isOwnedNode(node)) continue;
         if (
@@ -2463,8 +2496,8 @@
     applyAll();
     startScopedMutationObservers();
     document.addEventListener('focusin', event => {
-      if (attachmentDotsLocation() && event.target.closest?.(ownedDialog) && event.target.matches?.(nativeEditor)) {
-        refreshSurface(); ensureComposerControls();
+      if (attachmentDotsLocation() && event.target.matches?.(nativeEditor)) {
+        refreshSurface(); ensureComposerControls(); refreshScopedMutationRoots();
       }
     }, true);
     installScreenOptimizationInteractionHooks();
