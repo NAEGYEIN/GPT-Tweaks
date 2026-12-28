@@ -17,6 +17,7 @@ let tabId = null;
 let state = null;
 let settingsQueue = Promise.resolve();
 let diagnosticBusy = false;
+let reloadBusy = false;
 
 
 function setNotice(message = "", kind = "warn") {
@@ -34,7 +35,7 @@ function setNotice(message = "", kind = "warn") {
 function setEnabled(enabled) {
   document.querySelectorAll("input, select, button").forEach((el) => {
     if (el.id === "reloadPage") {
-      el.disabled = false;
+      el.disabled = reloadBusy;
       return;
     }
     if (el.id === "runDiagnostic") {
@@ -53,6 +54,7 @@ function displayVersion(raw) {
 
 function surfaceLabel(surface) {
   if (surface === "chat") return "Chat · 활성";
+  if (surface === "dots") return "닷츠 · 기능별 지원";
   if (surface === "work") return "Work · 비개입";
   return "판별 대기";
 }
@@ -152,34 +154,36 @@ controls.pasteTextThreshold.addEventListener("change", () => patch({ pasteTextTh
 
 $("reloadPage").addEventListener("click", async () => {
   const button = $("reloadPage");
-  if (button.disabled) return;
+  if (reloadBusy || button.disabled) return;
+  reloadBusy = true;
   button.disabled = true;
   try {
-    const tabs = await chrome.tabs.query({ url: ["https://chatgpt.com/*"] });
-    const targets = tabs.filter((tab) => Number.isInteger(tab.id));
-    if (!targets.length) {
-      setNotice("열려 있는 ChatGPT 탭이 없습니다.");
+    const [active] = await chrome.tabs.query({active:true,currentWindow:true,url:["https://chatgpt.com/*"]});
+    if (!Number.isInteger(active?.id) || active.id !== tabId) {
+      setNotice("현재 ChatGPT 탭을 확인할 수 없습니다.");
       return;
     }
-    // Submit every request before waiting: reloading the active tab can close
-    // this popup. No content-script connection is required after an upgrade.
-    const results = await Promise.allSettled(
-      targets.map(async (target) => chrome.tabs.reload(target.id))
-    );
-    const failed = results.filter((result) => result.status === "rejected").length;
-    setNotice(
-      failed
-        ? `새로고침 요청 ${targets.length - failed}개 · 실패 ${failed}개`
-        : `${targets.length}개 ChatGPT 탭에 새로고침을 요청했습니다.`,
-      failed ? "warn" : "ok"
-    );
+    let status;
+    try {
+      const result = await send("reload-safety");
+      if (result?.ok) status = result.status;
+    } catch {}
+    if (status === "busy") {
+      setNotice("현재 탭에 초안·첨부 또는 진행 중인 응답이 있어 새로고침하지 않았습니다.");
+      return;
+    }
+    // Recovery after a fresh installation still works without a message bridge,
+    // but a disconnected page cannot attest to unsaved work.
+    if (status !== "clear" && !confirm("현재 탭의 초안이나 첨부를 확인할 수 없습니다. 저장한 뒤 새로고침하시겠습니까?")) return;
+    await chrome.tabs.reload(active.id);
+    setNotice("현재 ChatGPT 탭에 새로고침을 요청했습니다.", "ok");
   } catch (error) {
     setNotice(error?.message || "ChatGPT 탭을 새로고침하지 못했습니다.");
   } finally {
+    reloadBusy = false;
     button.disabled = false;
   }
 });
-
 
 $("exportSettings").addEventListener("click", async () => {
   try {
@@ -231,15 +235,25 @@ function formatDiagnostic(report) {
     'no-group':'기본 대화 목록을 찾지 못함', 'no-messages':'과거 메시지를 안전하게 식별하지 못함',
     'multiple-histories':'대화 목록을 하나로 구분하지 못함', waiting:'목록을 찾았지만 아직 연결되지 않음',
     native:'과거 메시지는 닷츠 자체 최적화가 처리 중',
-    marked:'과거 메시지에 최적화 표시 적용됨', unmarked:'목록은 연결됐지만 표시된 과거 메시지 없음'
+    marked:'과거 메시지에 최적화 표시 적용됨(속도는 별도 검사)', unmarked:'목록은 연결됐지만 표시된 과거 메시지 없음'
   };
+  const panelState = {disabled:"설정 꺼짐", unknown:"제어 버튼 미확인", open:"열림", closed:"접힘"};
+  const linkState = value => value ? "설정 켜짐 · 실제 새 탭 미검사" : "설정 꺼짐";
   return [
     "확장 버전: " + String(report.version || "미확인"),
     "화면: " + surfaceLabel(report.surface),
     ...(report.dotsOptimization ? ["닷츠 화면 최적화: " + (dotsReason[report.dotsOptimization.reason] || "미확인")] : []),
+    ...(report.dotsPanels ? [
+      "닷츠 요약: " + (panelState[report.dotsPanels.summary] || "미확인"),
+      "완료 활동: " + (panelState[report.dotsPanels.completed] || "미확인"),
+    ] : []),
+    ...(report.dotsLinks ? [
+      "새 채팅 링크: " + linkState(report.dotsLinks.newChat),
+      "메뉴 링크: " + linkState(report.dotsLinks.menu),
+    ] : []),
     "대화 이동 추적: " + flag(report.navigationTracking),
     "작성 영역: " + flag(report.composer),
-    "ZIP 버튼: " + flag(report.toolbar)
+    "ZIP 버튼: " + flag(report.toolbar) + (report.toolbar ? " · 파일 전달 미검사" : "")
   ].join("\n");
 }
 

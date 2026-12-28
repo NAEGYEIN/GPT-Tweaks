@@ -365,7 +365,7 @@ test("Chat diagnostics inspect only the composer and ZIP, never the native model
       if (selector === '[data-composer-markdown][role="textbox"]') return [composer];
       return [];
     },
-    getElementById(id) {reads++; return id === "cgpui-quick-model-slot" ? {} : null;}
+    getElementById(id) {reads++; return id === "cgpui-zip-mode-button" ? {} : null;}
   };
   const storage = makeStorage();
   const runtime = openRuntime(storage, {chat: true, document});
@@ -655,4 +655,35 @@ test("Dots panel toggles default on and persist independently without altering e
   const popup = await openPopup(()=>snapshot(afterCompleted));
   assert.equal(popup.element("dotsAutoSummary").checked,false);
   assert.equal(popup.element("dotsCollapseCompleted").checked,false);
+});
+
+test("reload safety protects pending text, files and generating responses without returning contents", async () => {
+  const storage = makeStorage(), files = [{files:[]}];
+  let processing = false, draftChip = false;
+  const root = {querySelector:() => draftChip ? {} : null};
+  const editors = [{value:"",closest:() => root}];
+  const document = {
+    querySelectorAll(selector) {return selector.startsWith("textarea") ? editors : files;},
+    querySelector(selector) {return processing || selector.includes("attachment") ? {} : null;}
+  };
+  const runtime = openRuntime(storage,{document});
+  const status = async expected => {
+    const result = await runtime.request("reload-safety");
+    assert.equal(result.ok,true);
+    assert.equal(result.status,expected);
+    assert.deepEqual(Object.keys(result),["ok","status"]);
+  };
+  await status("unknown");
+  editors[0].value = "private draft";
+  await status("busy");
+  editors[0].value = "";
+  files[0].files = [{name:"private attachment"}];
+  await status("busy");
+  files[0].files = [];
+  draftChip = true;
+  await status("busy");
+  draftChip = false;
+  processing = true;
+  await status("busy");
+  assert.equal(storage.writes,0);
 });

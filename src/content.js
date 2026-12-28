@@ -28,6 +28,9 @@
   var imageTaskQueue = Promise.resolve();
   var textTaskQueue = Promise.resolve();
   var deliveryQueue = Promise.resolve();
+  var pendingAttachmentTasks = 0;
+  // The popup must not refresh the tab while an intercepted paste/drop is queued.
+  globalThis.__cgpuiAttachmentBusy = function () { return pendingAttachmentTasks > 0; };
   var navigationGeneration = 0;
   var activeZipTargetCheck = null;
   var observedHref = String(location.href || "");
@@ -77,9 +80,21 @@
     return editors.length === 1 && editors[0] === editor ? root : null;
   }
 
+  function dotsAttachmentRoute() {
+    return globalThis.__cgpuiAttachmentDotsLocation?.() === true || /^\/dots\/[^/]+\/?$/.test(location.pathname);
+  }
+  function attachmentSurfaceAllowed(surface) {
+    return surface === "dots" ? dotsAttachmentRoute() : surface === "chat" && !/^\/dots(?:\/|$)/.test(location.pathname);
+  }
+  function ownedContext(editor) {
+    var context = globalThis.__cgpuiOwnedComposer?.();
+    return context && context.editor === editor ? context : null;
+  }
   function matchComposer(node) {
     if (!usableComposer(node) || node.nodeType !== 1 || typeof node.matches !== "function") return null;
+    if (dotsAttachmentRoute()) return ownedContext(node) ? node : null;
     if (projectLandingRoute()) return projectComposerRoot(node) ? node : null;
+    if (ownedContext(node)) return node;
     for (var i = 0; i < COMPOSER_SELECTORS.length; i += 1) {
       try {
         if (node.matches(COMPOSER_SELECTORS[i])) return node;
@@ -103,7 +118,7 @@
       if (!node || node.nodeType !== 1) continue;
       if (node.tagName === "BODY" || node.tagName === "HTML") break;
       // A marked project editor may itself be a textarea.
-      if (!project && (node.tagName === "TEXTAREA" || node.tagName === "INPUT")) return null;
+      if (!project && node.tagName === "INPUT") return null;
       var direct = matchComposer(node);
       if (direct) return direct;
       if (node.tagName === "TEXTAREA" || node.tagName === "INPUT") return null;
@@ -186,6 +201,8 @@
   }
 
   function composerRoot(composer) {
+    var owned = ownedContext(composer);
+    if (owned || dotsAttachmentRoute()) return owned?.root || null;
     if (projectLandingRoute()) {
       var projectRoot = projectComposerRoot(composer);
       if (!projectRoot) return null;
@@ -237,6 +254,7 @@
       if (!input.isConnected || input.type !== "file" || input.disabled ||
           (typeof input.matches === "function" && input.matches(":disabled"))) continue;
       if (formRoot ? input.form !== root : !!input.form) continue;
+      if (dotsAttachmentRoute() && input.files?.length) continue;
       if (files.length > 1 && !input.multiple) continue;
       if (!files.every(function (file) { return acceptAllowsFile(input, file); })) continue;
       var imageOnly = inputLooksImageOnly(input);
@@ -248,6 +266,7 @@
       candidates.push({input: input, score: score});
     }
     candidates.sort(function (a, b) { return b.score - a.score; });
+    if (dotsAttachmentRoute() && candidates.length > 1 && candidates[0].score === candidates[1].score) return null;
     return candidates.length ? candidates[0].input : null;
   }
 
@@ -794,7 +813,7 @@
 
   function validateTaskTarget(task) {
     var current = currentSurfaceState();
-    if (current.surface !== "chat") return { ok: false, reason: "SURFACE_NOT_CHAT" };
+    if (!attachmentSurfaceAllowed(current.surface)) return { ok: false, reason: "SURFACE_NOT_CHAT" };
     if (current.href !== task.target.href) return { ok: false, reason: "ROUTE_CHANGED" };
     if (!navigationTrackingAvailable || navigationGeneration !== task.target.navigationGeneration) {
       return { ok: false, reason: "NAVIGATION_GENERATION_CHANGED" };
@@ -882,11 +901,16 @@
         };
       }));
 
-      stage = "native-image";
-      await deliverFileGroup(task, stage, "image", plan.nativeImages);
-
-      stage = "native-file";
-      await deliverFileGroup(task, stage, "file", plan.nativeOtherFiles);
+      // A Dots native control may keep its FileList after change. Deliver a
+      // mixed batch as a single selection only after all ZIP bytes are ready.
+      var combined = task.target.surface === "dots" && files.length > 1
+        ? plan.nativeImages.concat(plan.nativeOtherFiles) : null;
+      if (!combined) {
+        stage = "native-image";
+        await deliverFileGroup(task, stage, "image", plan.nativeImages);
+        stage = "native-file";
+        await deliverFileGroup(task, stage, "file", plan.nativeOtherFiles);
+      }
 
       if (plan.zipFiles.length) {
         stage = "read";
@@ -904,8 +928,9 @@
           type: "application/zip", lastModified: Date.now()
         });
         stage = "upload";
-        await deliverFileGroup(task, stage, "file", [zipFile]);
-        console.info("[ChatGPT Tweaks] Worker ZIP delivered to file input", {
+        if (combined) combined.push(zipFile);
+        else await deliverFileGroup(task, stage, "file", [zipFile]);
+        console.info("[ChatGPT Tweaks] Worker ZIP ready", {
           source: task.source,
           zipImageCount: plan.zipFiles.length,
           nativeImageCount: plan.nativeImages.length,
@@ -915,6 +940,7 @@
           durationMs: result.durationMs
         });
       }
+      if (combined) await deliverFileGroup(task, "combined-upload", "file", combined);
     } catch (error) {
       var reason = String(error && error.message || "UNKNOWN");
       var failureStage = String(error && error.stage || stage || "unknown");
@@ -950,6 +976,11 @@
     // Classification is asynchronous. Only intercept when every potential
     // delivery path has a compatible owned input; otherwise preserve native paste/drop.
     var zipProbe = [{name: "clipboard.zip", type: "application/zip"}];
+    if (dotsAttachmentRoute() && files.length > 1) {
+      // Before suppressing native paste, require a single owned, empty,
+      // multi-file input supporting every possible output type.
+      if (files.length > 20 || !findUploadInput(root, zipProbe.concat(possibleNativeImages, nativeOtherFiles))) return false;
+    }
     if (!findUploadInput(root, zipProbe) ||
         (possibleNativeImages.length && !findImageUploadInput(root, possibleNativeImages)) ||
         (nativeOtherFiles.length && !findUploadInput(root, nativeOtherFiles))) {
@@ -958,15 +989,16 @@
     }
 
     var task = { source: source, target: captureTaskTarget(composer) };
-    if (task.target.surface !== "chat") return false;
+    if (!attachmentSurfaceAllowed(task.target.surface)) return false;
 
     event.preventDefault();
     event.stopImmediatePropagation();
     if (source === "drop") clearNativeDropUi(event.target);
 
+    pendingAttachmentTasks += 1;
     imageTaskQueue = imageTaskQueue.catch(function () {}).then(function () {
       return processImageTask(task, files);
-    });
+    }).finally(function () { pendingAttachmentTasks -= 1; });
     return true;
   }
 
@@ -1011,7 +1043,7 @@
     if (!findUploadInput(root, [{name: "clipboard.txt", type: "text/plain"}])) return false;
 
     var target = captureTaskTarget(composer);
-    if (target.surface !== "chat") return false;
+    if (!attachmentSurfaceAllowed(target.surface)) return false;
 
     var createdAt = Date.now();
     var task = {
@@ -1025,14 +1057,15 @@
 
     event.preventDefault();
     event.stopImmediatePropagation();
+    pendingAttachmentTasks += 1;
     textTaskQueue = textTaskQueue.catch(function () {}).then(function () {
       return processLongTextTask(task);
-    });
+    }).finally(function () { pendingAttachmentTasks -= 1; });
     return true;
   }
 
   function handlePaste(event) {
-    if (event.defaultPrevented || currentSurfaceState().surface !== "chat") return;
+    if (event.defaultPrevented || !attachmentSurfaceAllowed(currentSurfaceState().surface)) return;
     var composer = findComposer(event);
     if (!composer) return;
 
@@ -1065,6 +1098,10 @@
     if (!target || target.nodeType !== 1 || typeof target.closest !== "function") return null;
     // Foreign editors must not become shell-level drops, including in projects.
     if (target.closest('textarea,input,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"],dialog,[role="dialog"],[aria-modal="true"],nav,aside,[inert]')) return null;
+    if (dotsAttachmentRoute()) {
+      var owned = globalThis.__cgpuiOwnedComposer?.();
+      return owned?.root.contains(target) ? owned.editor : null;
+    }
     if (projectLandingRoute()) {
       var shell = target.closest('[data-cgpui-project-composer="1"]');
       var editor = shell?.querySelector('[data-cgpui-project-editor="1"]');
@@ -1086,7 +1123,7 @@
   }
 
   async function handleDrop(event) {
-    if (event.defaultPrevented || currentSurfaceState().surface !== "chat") return;
+    if (event.defaultPrevented || !attachmentSurfaceAllowed(currentSurfaceState().surface)) return;
     var files = droppedFiles(event.dataTransfer);
     if (!files.length || !files.some(isImageFile)) return;
 
@@ -1094,7 +1131,7 @@
     // Full-page drop overlays may receive the event instead of the editor.
     // Project source uploads are distinct from a conversation attachment.
     // An unowned drop on the landing remains native.
-    if (!composer && projectLandingRoute()) return;
+    if (!composer && (dotsAttachmentRoute() || projectLandingRoute())) return;
     if (!composer && (event.target === document.body || event.target === document.documentElement)) {
       composer = uniqueVisibleComposer(document);
     }

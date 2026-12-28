@@ -75,27 +75,28 @@ function surfaceHarness(source) {
     return source.slice(a,b);
   };
   const queue=[],frames=[],timers=new Map(),published=[];
-  const evidence={mode:null,route:null,active:null,nav:null,shell:null};
+  const evidence={mode:null,route:null,active:null,nav:null,shell:null}, location={pathname:"/c/fixture"};
   let serial=0;
-  const h=new Function("evidence","document","publishSurfaceState","injectStyles","applyAll","deactivateChatFeatures","refreshComposerLifecycleObserver","refreshScopedMutationRoots","queueMicrotask","requestAnimationFrame","setTimeout","clearTimeout","performance",
+  const h=new Function("evidence","location","document","publishSurfaceState","injectStyles","applyAll","deactivateChatFeatures","refreshComposerLifecycleObserver","refreshScopedMutationRoots","queueMicrotask","requestAnimationFrame","setTimeout","clearTimeout","performance",
     "let currentSurface='unknown', pendingSurfaceRequest=null, surfaceTransitionTimer=0, surfaceSettleTimer=0;\n"+
     "const surfaceFromComposerModeGroup=()=>evidence.mode,surfaceFromRoute=()=>evidence.route,activeSurfaceFromDom=()=>evidence.active,surfaceFromConversationNav=()=>evidence.nav,surfaceFromComposerShell=()=>evidence.shell;\n"+
     extract("detectSurface","isChatSurface")+extract("setSurface","injectStyles")+
     "\nreturn {detectSurface,refreshSurface,beginSurfaceTransition,scheduleSurfaceSettle,current:()=>currentSurface};")(
-    evidence,{body:{}},(surface,bump)=>published.push([surface,bump]),()=>{},()=>{},()=>{},()=>{},()=>{},
+    evidence,location,{body:{}},(surface,bump)=>published.push([surface,bump]),()=>{},()=>{},()=>{},()=>{},()=>{},
     fn=>queue.push(fn),fn=>frames.push(fn),(fn,delay)=>{const id=++serial;timers.set(id,{fn,delay});return id;},id=>timers.delete(id),{now:()=>0});
-  return {h,evidence,published,drain(){while(queue.length)queue.shift()();while(frames.length)frames.shift()();},
+  return {h,evidence,location,published,drain(){while(queue.length)queue.shift()();while(frames.length)frames.shift()();},
     tick(delay){for(const [id,t] of [...timers])if(t.delay===delay){timers.delete(id);t.fn();}}};
 }
 
 test("surface detection preserves precedence and never guesses Chat without evidence",()=>{
-  const {h,evidence}=surfaceHarness(source);
+  const {h,evidence,location}=surfaceHarness(source);
   assert.equal(h.detectSurface(),"unknown");
   evidence.shell="chat";assert.equal(h.detectSurface(),"chat");
   evidence.nav="work";assert.equal(h.detectSurface(),"work");
   evidence.active="chat";assert.equal(h.detectSurface(),"chat");
   evidence.route="work";assert.equal(h.detectSurface(),"work");
   evidence.mode="chat";assert.equal(h.detectSurface(),"chat");
+  location.pathname="/dots";assert.equal(h.detectSurface(),"work");
 });
 
 test("trusted mode switch ignores stale navigation and fails closed on timeout",()=>{

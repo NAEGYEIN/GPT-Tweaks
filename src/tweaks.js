@@ -388,7 +388,11 @@
   function surfaceFromRoute() {
     try {
       const url = new URL(location.href);
-      if (/^\/work(?:\/|$)/i.test(url.pathname)) return 'work';
+      if (/^\/(?:work|codex\/cloud)(?:\/|$)/i.test(url.pathname)) return 'work';
+      if (/^\/dots(?:\/|$)/.test(url.pathname)) {
+        if (['mode','experience','surface'].some(key => surfaceFromLabel(url.searchParams.get(key)) === 'work')) return 'work';
+        return nativeOwnedComposer() ? 'dots' : 'unknown';
+      }
       for (const key of ['mode', 'experience', 'surface']) {
         const value = surfaceFromLabel(url.searchParams.get(key));
         if (value) return value;
@@ -399,6 +403,7 @@
 
   function surfaceFromComposerShell() {
     if (isProjectLanding()) return projectComposerContext() ? 'chat' : null;
+    if (nativeOwnedComposer()) return 'chat';
     const plusButton = findComposerPlusButton();
     if (!plusButton || !visible(plusButton)) return null;
     const composer = plusButton.closest('form[data-chatgpt-composer],form[data-type="unified-composer"],form');
@@ -413,7 +418,10 @@
     // Live Composer-mode state is stronger evidence than route/sidebar history.
     // A visible composer shell is the narrow fallback for the blank/new-chat screen;
     // this is not a blanket "unknown means Chat" default.
-    return surfaceFromComposerModeGroup() || surfaceFromRoute() || activeSurfaceFromDom() ||
+    const route = surfaceFromRoute();
+    if (route === 'work' && /^\/dots(?:\/|$)/.test(location.pathname)) return 'work';
+    if (route === 'dots' || route === 'unknown') return surfaceFromComposerModeGroup() === 'work' ? 'work' : route;
+    return surfaceFromComposerModeGroup() || route || activeSurfaceFromDom() ||
       surfaceFromConversationNav() || surfaceFromComposerShell() || 'unknown';
   }
 
@@ -433,16 +441,89 @@
     return /^\/dots(?:\/[^/]+)?\/?$/.test(location.pathname);
   }
 
-  function dotsAuthoritativeHref(node) {
-    const button = node?.closest?.('button[data-href], [role="button"][data-href]');
-    if (!button || isOwnedNode(button) || node?.closest?.('a[href]') || button.closest('a[href]') ||
-        !button.closest(NAV_SELECTOR) || button.closest('form,[contenteditable="true"]')) return null;
-    const raw = button.getAttribute('data-href')?.trim();
+  const DOTS_LINK_CONTROL = 'button,[role="button"],[role="link"],[role="menuitem"]';
+  const DOTS_LINK_SIDEBAR = 'nav,[role="navigation"],aside,[role="complementary"],[data-testid*="sidebar" i]';
+  const DOTS_LINK_PORTAL = '[role="menu"],[data-slot="popover-content"],[data-radix-popper-content-wrapper]';
+  const DOTS_LINK_EXCLUDED = '[data-app-action-sidebar-section-toggle],form,[contenteditable]:not([contenteditable="false"]),dialog,[aria-modal="true"],[inert],[aria-disabled="true"],:disabled';
+  const DOTS_NEW_CHAT = /^(?:New chat|새 채팅|プロジェクトに属さない新しいチャット|新しいチャット|新規チャット|프로젝트에 속하지 않은 새 채팅 시작|Start a new chat outside a project)$/i;
+
+  function dotsNavigationHref(raw) {
+    raw = raw?.trim();
     if (!raw || raw.startsWith('#') || raw.startsWith('?')) return null;
     try {
       const url = new URL(raw, location.href);
       return url.origin === location.origin && url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
     } catch { return null; }
+  }
+
+  function dotsNativeNewChat(button, sidebar) {
+    if (!sidebar || button.closest('li,[role="listitem"],[data-explore-row]')) return false;
+    if (/^(?:new-chat|create-new-chat)(?:-button)?$/i.test(button.getAttribute('data-testid') || '')) return true;
+    const nav = button.closest('nav,[role="navigation"]');
+    const labelledBy = nav?.getAttribute('aria-labelledby')?.trim();
+    const navName = nav?.getAttribute('aria-label') || (labelledBy ? textOf(document.getElementById(labelledBy)) : '');
+    const name = button.getAttribute('aria-label') || textOf(button);
+    return /^(?:채팅 기록|Chat history)$/i.test(navName.trim()) && DOTS_NEW_CHAT.test(name.trim());
+  }
+
+  function dotsNavigationTarget(node) {
+    if (!dotsNavigationAllowed() || currentSurface === 'work' || node?.closest?.('a[href]')) return null;
+    const button = node?.closest?.(DOTS_LINK_CONTROL);
+    if (!button || isOwnedNode(button) || button.closest(DOTS_LINK_EXCLUDED) ||
+        button.querySelector('a[href]') || !visibleRect(button)) return null;
+    const popup = button.getAttribute('aria-haspopup');
+    if (popup && popup !== 'false') return null;
+
+    const explore = button.closest('[data-explore-row]');
+    if (button.closest('[role="dialog"]') && (!explore || !button.closest(DOTS_LINK_PORTAL))) return null;
+    const sidebar = button.closest(DOTS_LINK_SIDEBAR);
+    const row = projectRowFor(button);
+    if (row) {
+      const href = sidebar && isProjectNewChatButton(button) && projectHrefFromRow(row);
+      return href ? {href, setting:'newChatLink'} : null;
+    }
+
+    const raw = button.getAttribute('data-href');
+    const declaredHref = raw === null ? null : dotsNavigationHref(raw);
+    if (raw !== null && !declaredHref) return null;
+
+    if (dotsNativeNewChat(button, sidebar)) {
+      return {href:declaredHref || new URL('/', location.origin).href, setting:'newChatLink'};
+    }
+
+    const rail = button.getAttribute('data-sidebar-destination');
+    let destination = null;
+    if (explore) {
+      // A sibling pin or the row itself is not the destination control.
+      if (!button.closest(DOTS_LINK_PORTAL) || explore.getAttribute('data-explore-row') !== 'destination' ||
+          !button.id || explore.getAttribute('aria-labelledby') !== button.id) return null;
+      destination = button.id.match(/(?:^|-)builtin:([a-z0-9_-]+)$/)?.[1];
+      if (!destination) return null;
+      destination = 'builtin:' + destination;
+    } else if (sidebar && rail !== null) {
+      destination = rail;
+    } else if (sidebar && declaredHref) {
+      // Preserve the established native data-href path, never guess a URL from a label.
+      return {href:declaredHref, setting:'menuLinks'};
+    }
+
+    const entry = destination && MENU_LINKS.find(item => item.destination === destination);
+    return entry ? {href:declaredHref || new URL(entry.path, location.origin).href, setting:'menuLinks'} : null;
+  }
+
+  function enabledDotsNavigationTarget(event) {
+    if (event.defaultPrevented || event.isTrusted === false || event.altKey || event.shiftKey) return null;
+    const target = dotsNavigationTarget(event.target);
+    return target && state.settings[target.setting] ? target : null;
+  }
+
+  function openDotsNavigationInNewTab(event) {
+    const target = enabledDotsNavigationTarget(event);
+    if (!target) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    window.open(target.href, '_blank', 'noopener');
+    return true;
   }
 
   function findNewChatAuto() {
@@ -497,8 +578,57 @@
   }
 
   const PROJECT_EDITOR_SELECTOR = '#prompt-textarea,[data-composer-markdown][role="textbox"],textarea,[contenteditable="true"][role="textbox"]';
-  const PROJECT_PLUS_SELECTOR = 'button[data-composer-navigation-target="add-context"],button[data-testid="composer-plus-btn"],button[aria-label="Add files and more"],button[aria-label="Add files"],button[aria-label="파일 추가"],button[aria-label="파일 및 기타 추가"],button[aria-label="첨부"]';
+  const PROJECT_PLUS_SELECTOR = 'button[data-composer-navigation-target="add-context"],button[data-testid="composer-plus-btn"],button[aria-label="Add files and more"],button[aria-label="Add files"],button[aria-label="파일 추가"],button[aria-label="파일 등 추가"],button[aria-label="파일 및 기타 추가"],button[aria-label="첨부"]';
   let markedProjectComposer = null;
+  const ownedDialog = 'dialog,[role="dialog"],[aria-modal="true"]';
+  const nativeEditor = '[contenteditable="true"][role="textbox"],textarea';
+  function attachmentDotsLocation() {
+    if (/^\/dots\/[^/]+\/?$/.test(location.pathname)) return true;
+    if (!/^\/dots\/?$/.test(location.pathname)) return false;
+    const ids = new URLSearchParams(location.search).getAll('id');
+    return ids.length === 1 && /^[a-z0-9._~-]+$/i.test(ids[0]);
+  }
+  function nativeOwnedComposer() {
+    const dots = attachmentDotsLocation();
+    if (!dots && !/^\/(?:c\/[^/]+\/?)?$/.test(location.pathname)) return null;
+    const dialogs = [...document.querySelectorAll(ownedDialog)].filter(visible);
+    const dialog = dialogs[0];
+    if (dialog) {
+      if (!dots || dialogs.length !== 1) return null;
+      const names = (dialog.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
+        .map(id => document.getElementById(id));
+      const label = dialog.getAttribute('aria-label') ||
+        (names.length && names.every(n => n && dialog.contains(n) && visible(n)) ? names.map(n => n.textContent).join(' ') : '');
+      if (!/^(메시지에 답장|reply to message)$/i.test(label.trim()) || dialog.querySelectorAll('form').length !== 1) return null;
+    }
+    const contexts = [];
+    const selector = '[data-dot-composer][data-codex-composer-root] [data-composer-markdown][role="textbox"][contenteditable="true"],:is(textarea,[contenteditable="true"][role="textbox"]):is([aria-label="메시지"],[aria-label="Message" i],[placeholder="메시지"],[placeholder="Message" i])';
+    for (const editor of (dialog || document).querySelectorAll(selector)) {
+      if (!visible(editor) || editor.disabled || editor.readOnly || editor.closest('[hidden],[inert],[aria-hidden="true"],aside,nav,[aria-disabled="true"],[aria-readonly="true"]')) continue;
+      if (dialog ? editor.closest(ownedDialog) !== dialog || !editor.contains(document.activeElement) :
+          editor.closest(ownedDialog) || !editor.closest('main')) continue;
+      const tagged = editor.closest('[data-dot-composer][data-codex-composer-root]');
+      const named = /^(메시지|message)$/i.test((editor.getAttribute('aria-label') || editor.getAttribute('placeholder') || '').trim());
+      if (!(dots && tagged && editor.hasAttribute('data-composer-markdown')) && !named) continue;
+      const form = editor.closest('form');
+      const host = tagged || form || editor.closest('footer,[data-testid="composer"],[data-type="unified-composer"]');
+      if (!host || (dialog && (!form || !dialog.contains(host)))) continue;
+      if (form && tagged && !tagged.contains(form) && !form.contains(tagged)) continue;
+      const others = [...host.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"]')]
+        .filter(n => n !== editor && !editor.contains(n) && !n.contains(editor) && visible(n));
+      if (others.length) continue;
+      const root = form || host;
+      const plus = [...root.querySelectorAll(PROJECT_PLUS_SELECTOR)].filter(n => visible(n) &&
+        !n.disabled && n.getAttribute('aria-disabled') !== 'true' && n.closest('form') === form);
+      if (plus.length !== 1) continue;
+      contexts.push({editor, root, plus:plus[0]});
+    }
+    return contexts.length === 1 ? contexts[0] : null;
+  }
+  // Both content scripts share the extension's isolated world, not page globals.
+  globalThis.__cgpuiOwnedComposer = nativeOwnedComposer;
+  globalThis.__cgpuiAttachmentDotsLocation = attachmentDotsLocation;
+
 
   function projectComposerContext() {
     // Never choose a project title/source editor or a global/adjacent file input.
@@ -548,6 +678,8 @@
 
   function findComposerPlusButton() {
     if (isProjectLanding()) return projectComposerContext()?.plus || null;
+    const owned = nativeOwnedComposer();
+    if (owned || currentSurface === 'dots') return owned?.plus || null;
     const host = composerControlHost();
     if (!host) return null;
     const selectors = [
@@ -598,8 +730,8 @@
   }
 
   function keepComposerFocusOnMouseDown(event) {
-    if (event.button !== 0 || !isChatSurface()) return;
-    const editor = composerAnchor();
+    if (event.button !== 0 || (!isChatSurface() && currentSurface !== 'dots')) return;
+    const editor = nativeOwnedComposer()?.editor || composerAnchor();
     if (editor?.contains(document.activeElement)) event.preventDefault();
   }
 
@@ -614,7 +746,7 @@
     button.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
-      if (!isChatSurface()) return;
+      if (!isChatSurface() && !(currentSurface === 'dots' && nativeOwnedComposer()?.plus.parentElement === button.parentElement?.parentElement)) return;
       try {
         await updateSettings(latest => {
           latest.settings.zipAutoMode = !latest.settings.zipAutoMode;
@@ -640,7 +772,7 @@
   }
 
   function ensureComposerControls() {
-    if (!isChatSurface()) {
+    if (!isChatSurface() && currentSurface !== 'dots') {
       removeComposerControls();
       return;
     }
@@ -672,7 +804,7 @@
   }
 
   function setSurface(next) {
-    if (!['chat', 'work', 'unknown'].includes(next)) return false;
+    if (!['chat', 'work', 'dots', 'unknown'].includes(next)) return false;
     if (next === currentSurface) {
       publishSurfaceState(next, false);
       return false;
@@ -680,7 +812,7 @@
     currentSurface = next;
     publishSurfaceState(next, true);
 
-    if (next === 'chat') {
+    if (next === 'chat' || next === 'dots') {
       injectStyles();
       if (document.body) applyAll();
     } else {
@@ -764,7 +896,7 @@
   }
 
   function ensureNewChatOverlay() {
-    if (!isChatSurface()) {
+    if (dotsNavigationAllowed() || !isChatSurface()) {
       document.getElementById(`${APP}-newchat-overlay`)?.remove();
       overlayTarget = null;
       return;
@@ -777,7 +909,7 @@
       overlay.setAttribute('aria-label', 'New chat');
       overlay.title = 'New chat';
       bindOverlayGestures(overlay, () => overlayTarget, () =>
-        isChatSurface() && state.settings.newChatLink);
+        !dotsNavigationAllowed() && isChatSurface() && state.settings.newChatLink);
       document.body.appendChild(overlay);
     }
     if (!state.settings.newChatLink) { overlayTarget = null; hideOverlay(overlay); return; }
@@ -824,7 +956,7 @@
 
   function syncNewChatOverlay() {
     const overlay = document.getElementById(`${APP}-newchat-overlay`);
-    if (!overlay || !isChatSurface() || !state.settings.newChatLink || !overlayTarget ||
+    if (!overlay || dotsNavigationAllowed() || !isChatSurface() || !state.settings.newChatLink || !overlayTarget ||
         usableMenuHref(overlayTarget)) {
       hideOverlay(overlay);
       return;
@@ -909,7 +1041,7 @@
   const projectDragOriginals = new Map();
 
   function markProjectChatButton(button) {
-    if (!button || !state.settings.newChatLink || !isChatSurface()) return false;
+    if (dotsNavigationAllowed() || !button || !state.settings.newChatLink || !isChatSurface()) return false;
     const href = projectHrefForTarget(button);
     if (!href) return false;
     if (!projectDragOriginals.has(button)) projectDragOriginals.set(button, button.getAttribute('draggable'));
@@ -934,7 +1066,7 @@
   }
 
   function syncProjectChatButtons() {
-    if (!isChatSurface() || !state.settings.newChatLink) {
+    if (dotsNavigationAllowed() || !isChatSurface() || !state.settings.newChatLink) {
       clearProjectChatButtons();
       return;
     }
@@ -982,7 +1114,7 @@
   }
 
   function populateProjectDragData(event) {
-    if (!isChatSurface() || !state.settings.newChatLink || !event.dataTransfer) return false;
+    if (dotsNavigationAllowed() || !isChatSurface() || !state.settings.newChatLink || !event.dataTransfer) return false;
     const button = projectButtonForPointerTarget(event.target);
     const href = button ? projectHrefFromRow(projectRowFor(button)) : null;
     if (!button || !href) return false;
@@ -1126,7 +1258,7 @@
          overlay.setAttribute('aria-label', `${entry.label} (새 탭 열기 지원)`);
          overlay.title = `${entry.label} (새 탭 열기 지원)`;
          bindOverlayGestures(overlay, () => menuOverlays.get(key)?.target, () =>
-           isChatSurface() && state.settings.menuLinks);
+           !dotsNavigationAllowed() && isChatSurface() && state.settings.menuLinks);
          document.body.appendChild(overlay);
          item = {overlay, target: null, entry};
          menuOverlays.set(key, item);
@@ -1181,9 +1313,18 @@
   }
   const DOTS_UNSAFE = '.conversation-footer,.reply-chain-host,.reply-chain-panel,.composer-wrap,[role="dialog"],[role="complementary"],aside';
   const DOTS_ROOT_MARKER = 'data-cgpui-dots-history';
-  function isDotsScreenRoute() {
-    return typeof location !== 'undefined' && /^\/dots\/[^/]+\/?$/.test(location.pathname);
+  function dotsScreenRouteKey() {
+    if (typeof location === 'undefined' || currentSurface === 'work') return '';
+    const path = /^\/dots\/([^/]+)\/?$/.exec(location.pathname);
+    if (path) return path[1];
+    if (!/^\/dots\/?$/.test(location.pathname)) return '';
+    const ids = new URLSearchParams(location.search || '').getAll('id');
+    return ids.length === 1 && /^[a-z0-9._~-]+$/i.test(ids[0]) ? ids[0] : '';
   }
+
+  // A route is a candidate only. A unique native history/disclosure must
+  // independently be recognized before touching its DOM.
+  function isDotsScreenRoute() { return !!dotsScreenRouteKey(); }
 
   const DOTS_GROUP = '[role="group"][aria-label]';
   let dotsDiscovery = null;
@@ -1698,7 +1839,7 @@
   }
 
   function refreshComposerLifecycleObserver() {
-    const allowed = currentSurface === 'unknown' || isChatSurface();
+    const allowed = currentSurface === 'unknown' || currentSurface === 'dots' || isChatSurface();
     if (!allowed) {
       stopComposerLifecycleObserver();
       return;
@@ -1777,15 +1918,17 @@
   }
 
   function deactivateChatFeatures() {
+    if (currentSurface === 'work') cancelDotsPanelChecks();
     syncScreenOptimization();
     document.getElementById(`${APP}-wide-style`)?.remove();
-    document.getElementById(`${APP}-style`)?.remove();
+    if (currentSurface !== 'dots') document.getElementById(`${APP}-style`)?.remove();
     document.getElementById(`${APP}-newchat-overlay`)?.remove();
     overlayTarget = null;
     for (const {overlay} of menuOverlays.values()) overlay.remove();
     menuOverlays.clear();
     clearProjectChatButtons();
-    removeComposerControls();
+    if (currentSurface === 'dots') { injectStyles(); ensureComposerControls(); }
+    else removeComposerControls();
   }
 
   function ensureLinkOverlays() {
@@ -1809,8 +1952,9 @@
   // get a fresh default, without discarding this tab's explicit user choice.
   let dotsPanelRoute = '';
   let dotsPanelAttempted = new Set();
-  let dotsPanelObserver = null, dotsPanelFrame = 0, dotsPanelStopTimer = 0;
-  let dotsPanelMountWindowUsed = false;
+  let dotsPanelObserver = null, dotsPanelFrame = 0, dotsPanelStopTimer = 0, dotsPanelLateTimer = 0;
+  let dotsPanelMountWindowUsed = false, dotsPanelResumeWindowUsed = false;
+  let dotsPanelWasHidden = document.visibilityState === 'hidden';
   let dotsPanelSettingsStamp = '';
   function dotsPanelPending() {
     return Object.entries(dotsPanelRules).some(([kind,rule]) =>
@@ -1822,12 +1966,21 @@
     clearTimeout(dotsPanelStopTimer);
     dotsPanelStopTimer = 0;
   }
-  function resetDotsPanelRoute() {
-    if (dotsPanelRoute === location.pathname) return;
+  function cancelDotsPanelChecks() {
     stopDotsPanelObserver();
-    dotsPanelRoute = location.pathname;
+    clearTimeout(dotsPanelLateTimer);
+    dotsPanelLateTimer = 0;
+    if (dotsPanelFrame) cancelAnimationFrame(dotsPanelFrame);
+    dotsPanelFrame = 0;
+  }
+  function resetDotsPanelRoute() {
+    const key = dotsScreenRouteKey();
+    if (dotsPanelRoute === key) return;
+    cancelDotsPanelChecks();
+    dotsPanelRoute = key;
     dotsPanelAttempted = new Set();
     dotsPanelMountWindowUsed = false;
+    dotsPanelResumeWindowUsed = false;
   }
   const panelName = node => (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').replace(/\s+/g,' ').trim();
   function dotsPanelRegionName(p) {
@@ -1907,14 +2060,13 @@
       dotsPanelAttempted.add(kind);
       if (current !== rule.wanted) node.click();
     }
-    if (!dotsPanelPending()) stopDotsPanelObserver();
+    if (!dotsPanelPending()) cancelDotsPanelChecks();
   }
 
   function scheduleDotsPanels() {
     if (dotsPanelFrame || !isDotsScreenRoute() || document.visibilityState === 'hidden') return;
     resetDotsPanelRoute();
-    if (!dotsPanelPending()) { stopDotsPanelObserver(); return; }
-    if (dotsPanelMountWindowUsed && !dotsPanelObserver) return;
+    if (!dotsPanelPending()) { cancelDotsPanelChecks(); return; }
     dotsPanelFrame = requestAnimationFrame(() => {
       dotsPanelFrame = 0;
       syncDotsPanels();
@@ -1925,22 +2077,18 @@
     for (const [kind,rule] of Object.entries(dotsPanelRules)) {
       if (state.settings[rule.setting] === false) dotsPanelAttempted.delete(kind);
     }
-    if (!isDotsScreenRoute() || !Object.values(dotsPanelRules).some(rule => state.settings[rule.setting] !== false)) {
-      stopDotsPanelObserver();
-      cancelAnimationFrame(dotsPanelFrame);
-      dotsPanelFrame = 0;
-      if (!isDotsScreenRoute()) dotsPanelRoute = '';
+    resetDotsPanelRoute();
+    if (!dotsPanelRoute || !Object.values(dotsPanelRules).some(rule => state.settings[rule.setting] !== false)) {
+      cancelDotsPanelChecks();
       return;
     }
-    resetDotsPanelRoute();
     const stamp = Object.values(dotsPanelRules).map(rule => state.settings[rule.setting] !== false).join(',');
     if (stamp !== dotsPanelSettingsStamp) {
       dotsPanelSettingsStamp = stamp;
-      stopDotsPanelObserver();
+      cancelDotsPanelChecks();
       dotsPanelMountWindowUsed = false;
     }
-    if (!dotsPanelPending()) { stopDotsPanelObserver(); return; }
-    if (document.visibilityState === 'hidden') { stopDotsPanelObserver(); return; }
+    if (!dotsPanelPending() || document.visibilityState === 'hidden') { cancelDotsPanelChecks(); return; }
     if (!dotsPanelObserver && !dotsPanelMountWindowUsed && document.body) {
       dotsPanelMountWindowUsed = true;
       dotsPanelObserver = new MutationObserver(records => {
@@ -1962,8 +2110,14 @@
       });
       dotsPanelObserver.observe(document.body,{subtree:true,childList:true,attributes:true,
         attributeFilter:['aria-expanded','aria-pressed','aria-label','title','open','hidden','aria-hidden']});
-      // Only observe the short initial mount window. Never watch streaming history indefinitely.
+      // Only observe the short initial mount window. One trailing read catches
+      // a slower native mount without observing the body between attempts.
       dotsPanelStopTimer = setTimeout(stopDotsPanelObserver, 8000);
+      clearTimeout(dotsPanelLateTimer);
+      dotsPanelLateTimer = setTimeout(() => {
+        dotsPanelLateTimer = 0;
+        scheduleDotsPanels();
+      }, 12000);
     }
     scheduleDotsPanels();
   }
@@ -2008,9 +2162,20 @@
       }
     }, true);
     document.addEventListener('focusout', scheduleDotsPanels, true);
-    document.addEventListener('visibilitychange', refreshDotsPanels, true);
+    function resumeDotsPanels(event) {
+      resetDotsPanelRoute();
+      const hidden = document.visibilityState === 'hidden';
+      if (!hidden && (dotsPanelWasHidden || event?.persisted) && dotsPanelRoute &&
+          dotsPanelMountWindowUsed && dotsPanelPending() && !dotsPanelResumeWindowUsed) {
+        dotsPanelResumeWindowUsed = true;
+        dotsPanelMountWindowUsed = false;
+      }
+      dotsPanelWasHidden = hidden;
+      refreshDotsPanels();
+    }
+    document.addEventListener('visibilitychange', resumeDotsPanels, true);
     addEventListener('popstate', refreshDotsPanels);
-    addEventListener('pageshow', refreshDotsPanels);
+    addEventListener('pageshow', resumeDotsPanels);
     window.navigation?.addEventListener('currententrychange', refreshDotsPanels);
     refreshDotsPanels();
   }
@@ -2297,6 +2462,11 @@
     if (currentSurface === 'unknown') scheduleSurfaceSettle();
     applyAll();
     startScopedMutationObservers();
+    document.addEventListener('focusin', event => {
+      if (attachmentDotsLocation() && event.target.closest?.(ownedDialog) && event.target.matches?.(nativeEditor)) {
+        refreshSurface(); ensureComposerControls();
+      }
+    }, true);
     installScreenOptimizationInteractionHooks();
     installDotsPanelHooks();
     let overlayPositionFrame = 0;
@@ -2322,6 +2492,8 @@
       if (event.navigationType !== 'push' && event.navigationType !== 'traverse' &&
           event.from?.url === location.href) return;
       refreshSurface();
+      // Retire stale Chat overlays before the first gesture on a reused Dots shell.
+      if (dotsNavigationAllowed() && isChatSurface()) ensureLinkOverlays();
       ensureComposerControls();
       refreshScopedMutationRoots();
       syncScreenOptimization();
@@ -2351,17 +2523,18 @@
       populateProjectDragData(e);
     }, true);
     document.addEventListener('mousedown', e => {
-      if (e.button === 1) openProjectChatInNewTab(e, 'middle-down');
+      if (e.button !== 1) return;
+      if (dotsNavigationAllowed()) {
+        // Suppress Windows autoscroll for supported controls; only auxclick opens.
+        if (enabledDotsNavigationTarget(e)) e.preventDefault();
+      } else {
+        openProjectChatInNewTab(e, 'middle-down');
+      }
     }, true);
     document.addEventListener('auxclick', e => {
       if (e.button !== 1) return;
       if (dotsNavigationAllowed()) {
-        if (e.defaultPrevented || (!state.settings.menuLinks && !state.settings.newChatLink)) return;
-        const href = dotsAuthoritativeHref(e.target);
-        if (!href) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        window.open(href, '_blank', 'noopener');
+        openDotsNavigationInNewTab(e);
         return;
       }
       if (suppressDuplicateProjectAuxClick(e)) return;
@@ -2369,7 +2542,10 @@
     }, true);
     document.addEventListener('click', e => {
       if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
-        if (openProjectChatInNewTab(e, 'modifier-click')) return;
+        const opened = dotsNavigationAllowed()
+          ? openDotsNavigationInNewTab(e)
+          : openProjectChatInNewTab(e, 'modifier-click');
+        if (opened) return;
       }
       const requestedSurface = clickedSurfaceControl(e.target);
       if (requestedSurface === 'work' || requestedSurface === 'chat') {
@@ -2387,28 +2563,69 @@
   }
 
 
+  function popupSurface() {
+    if (currentSurface === 'dots' || (currentSurface !== 'work' && isDotsScreenRoute() &&
+        (findDotsPanelControl('summary', true) || dotsHistoryRoot()))) return 'dots';
+    return currentSurface;
+  }
+
   function extensionSnapshot() {
     return {
       ok: true,
       version: VERSION,
-      surface: currentSurface,
+      surface: popupSurface(),
       settings: normalizeSlice('settings', state.settings),
     };
   }
 
-  // Explicit popup request only. Return bounded feature checks, not HTML,
+  function panelDiagnostic(kind) {
+    if (state.settings[dotsPanelRules[kind].setting] === false) return 'disabled';
+    const node = findDotsPanelControl(kind);
+    const current = node ? dotsPanelControlState(node, kind) : null;
+    return current === null ? 'unknown' : current ? 'open' : 'closed';
+  }
+
+  // Explicit popup requests only. Return bounded status flags, not HTML,
   // conversation text, identifiers, URLs or raw settings.
   function diagnosticSnapshot() {
-    const chat = isChatSurface();
+    const surface = popupSurface();
+    const dots = surface === 'dots';
+    const candidate = isDotsScreenRoute();
+    const chat = surface === 'chat';
     return {
       ok: true,
       version: VERSION,
-      surface: currentSurface,
-      ...(isDotsScreenRoute() ? {dotsOptimization:dotsOptimizationReport()} : {}),
+      surface,
+      ...(candidate ? {dotsOptimization:dotsOptimizationReport()} : {}),
+      ...(dots ? {dotsPanels:{summary:panelDiagnostic('summary'),completed:panelDiagnostic('completed')},
+        dotsLinks:{newChat:!!state.settings.newChatLink,menu:!!state.settings.menuLinks}} : {}),
       navigationTracking: typeof window.navigation?.addEventListener === 'function',
-      composer: chat ? !!composerControlHost() : null,
-      toolbar: chat ? !!document.getElementById(APP + '-quick-model-slot') : null,
+      composer: chat ? !!composerControlHost() :
+        dots && typeof globalThis.__cgpuiOwnedComposer === 'function' ? !!globalThis.__cgpuiOwnedComposer() : null,
+      toolbar: chat || dots ? !!document.getElementById(APP + '-zip-mode-button') : null,
     };
+  }
+
+  function reloadSafetySnapshot() {
+    if (globalThis.__cgpuiAttachmentBusy?.()) return {ok:true,status:'busy'};
+    const editors = [...document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]')];
+    const hasDraft = editors.some(node => !node.disabled && !node.readOnly &&
+      String(node.value ?? node.textContent ?? '').replace(/[\s\u200b]/g, ''));
+    const fileSelected = [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
+    const generating = !!document.querySelector('[data-testid="stop-button"],[data-is-streaming="true"]');
+    if (hasDraft || fileSelected || generating) return {ok:true,status:'busy'};
+    // Historical attachments must not block a refresh. Inspect only bounded,
+    // native composer containers, including concurrent main/reply composers.
+    const roots = new Set(editors.map(editor => editor.closest?.(
+      'form,.composer-wrap,.conversation-footer,[data-testid*="composer" i],[data-type*="composer" i],#thread-bottom-container,#thread-bottom'
+    )).filter(Boolean));
+    const surface = popupSurface();
+    const context = surface === 'chat' ? {editor:composerAnchor(),root:composerControlHost()} :
+      surface === 'dots' && typeof globalThis.__cgpuiOwnedComposer === 'function' ? globalThis.__cgpuiOwnedComposer() : null;
+    if (context?.root) roots.add(context.root);
+    const attachment = '[data-testid*="attachment" i],[data-testid*="file-chip" i]';
+    if ([...roots].some(root => root.querySelector?.(attachment))) return {ok:true,status:'busy'};
+    return {ok:true,status:context?.root && editors.includes(context.editor) ? 'clear' : 'unknown'};
   }
 
   function setupExtensionBridge() {
@@ -2434,6 +2651,10 @@
         }
         if (message.type === 'diagnostic-snapshot') {
           sendResponse(diagnosticSnapshot());
+          return;
+        }
+        if (message.type === 'reload-safety') {
+          sendResponse(reloadSafetySnapshot());
           return;
         }
         if (message.type === 'patch-settings') {

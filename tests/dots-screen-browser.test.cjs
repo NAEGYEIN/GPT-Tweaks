@@ -22,7 +22,7 @@ test('Dots screen optimizer runs only on known historical message siblings', {
     const source = fs.readFileSync(path.join(__dirname,'../src/tweaks.js'),'utf8');
     const part = source.slice(source.indexOf('  const SCREEN_TURN_SELECTOR'), source.indexOf('  let rootMutationObserver'));
     await page.goto('https://fixture.invalid/dots/fixture');
-    await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, isChatSurface=()=>false;'+part+
+    await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, currentSurface="unknown", isChatSurface=()=>false;'+part+
       'installScreenOptimizationInteractionHooks();window.fixture={syncScreenOptimization,state};syncScreenOptimization();})()'});
     async function expect(name,value) {
       await page.waitForFunction(([selector, result]) =>
@@ -69,10 +69,10 @@ test('Dots discovery rejects invalid routes, ambiguous roots, and activity/reply
     children:opts.children ?? [role,role,role,plain]});
   const doc = {querySelectorAll:()=>doc.shells,querySelector:()=>null,shells:[]};
   const url = {pathname:'/dots/test'};
-  const api = new Function('document','location','isChatSurface',
-    part+'return {screenHistoryRoot,screenSupportedSurface};')(doc,url,()=>false);
+  const api = new Function('document','location','isChatSurface','currentSurface',
+    part+'return {screenHistoryRoot,screenSupportedSurface};')(doc,url,()=>false,'unknown');
   const read = new Function('document','state','screenOptimizationSuspended','screenOptimizationThread','screenOptimizationTurns',
-    part + 'function screenOptimizationEnabled(){return state.settings.screenOptimization}return dotsOptimizationReport;');
+    'const currentSurface="unknown";' + part + 'function screenOptimizationEnabled(){return state.settings.screenOptimization}return dotsOptimizationReport;');
   const report = (on=true, selected=false, root=null, turns=new Set()) =>
     read(doc,{settings:{screenOptimization:on}},selected,root,turns)();
   doc.visibilityState='visible';
@@ -104,6 +104,16 @@ test('Dots discovery rejects invalid routes, ambiguous roots, and activity/reply
   doc.shells=[shell,{querySelectorAll:()=>[candidate()]}];
   assert.equal(api.screenHistoryRoot(),null);
   assert.deepEqual(report(),{reason:'multiple-histories'});
+  url.pathname='/dots';
+  url.search='?id=valid-id&message_id=ignored';
+  doc.shells=[shell];
+  assert.equal(api.screenHistoryRoot(),main);
+  doc.shells=[];
+  assert.equal(api.screenHistoryRoot(),null);
+  url.search='?id=';
+  assert.equal(api.screenSupportedSurface(),false);
+  url.search='?id=a&id=b';
+  assert.equal(api.screenSupportedSurface(),false);
   url.pathname='/project/example';
   assert.equal(api.screenSupportedSurface(),false);
 });
@@ -132,7 +142,7 @@ test('observed Dots adapter preserves visible, site-skipped, newest and sidebar 
       document.querySelector('#newest').offsetTop]);
     await page.locator('#off').evaluate(n=>{n.style.height='auto';n.style.padding='15px';n.style.border='3px solid';});
     const before = await geometry();
-    await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, isChatSurface=()=>false;'+part+
+    await page.addScriptTag({content:'(() => {const APP="cgpui", state={settings:{screenOptimization:true}}, currentSurface="unknown", isChatSurface=()=>false;'+part+
       'window.fixture={state,syncScreenOptimization,dotsOptimizationReport};syncScreenOptimization();})()'});
     const cv = (id,v) => page.waitForFunction(([id,v])=>getComputedStyle(document.getElementById(id)).contentVisibility===v,[id,v]);
     await cv('off','auto');

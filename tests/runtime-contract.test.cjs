@@ -42,7 +42,7 @@ test("runtime contains only extension-native settings and maintenance paths", ()
 test("attachment delivery is one-shot and bound to the receiving composer", () => {
   for (const needle of [
     "function validateTaskTarget(task)",
-    'if (current.surface !== "chat")',
+    'if (!attachmentSurfaceAllowed(current.surface))',
     'if (current.href !== task.target.href)',
     "current.surfaceSerial !== task.target.surfaceSerial",
     "var composer = task.target.composer",
