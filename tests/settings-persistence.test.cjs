@@ -336,7 +336,7 @@ test("diagnostic snapshot outside Chat performs no model/composer inspection or 
   assert.equal(report.modelEffort, undefined);
   assert.equal(storage.writes, 0);
   assert.deepEqual(Object.keys(report).sort(), [
-    "ok","version","surface","navigationTracking","composer","toolbar"
+    "ok","version","surface","navigationTracking","composer","toolbar","dictationText"
   ].sort());
 });
 
@@ -602,12 +602,12 @@ test("simultaneous startup migrates once, keeps the original and observes the co
   assert.equal(storage.migrations,1);
 
   assert.equal(first.keyboard(),undefined);
-  assert.deepEqual(second.attachment(),{pasteTextThreshold:2500,zipAutoMode:false});
+  assert.deepEqual(second.attachment(),{pasteTextThreshold:2500,zipAutoMode:false,splitLongImageZip:false});
   assert.equal((await first.request("patch-settings",{patch:{sendShortcut:"Ctrl+Enter",newlineShortcut:"Shift+Enter",pasteTextThreshold:5000}})).ok,true);
   await storage.flushNotifications();
 
   assert.equal(second.keyboard(),undefined);
-  assert.deepEqual(second.attachment(),{pasteTextThreshold:5000,zipAutoMode:false});
+  assert.deepEqual(second.attachment(),{pasteTextThreshold:5000,zipAutoMode:false,splitLongImageZip:false});
   const third=openRuntime(storage);
   await third.ready;
   assert.equal(third.attachment().pasteTextThreshold,5000);
@@ -617,7 +617,7 @@ test("simultaneous startup migrates once, keeps the original and observes the co
 });
 
 test("failed migration cannot overwrite the original; a later initialization can succeed",async()=>{
-  const storage=makeStorage({pasteTextThreshold:5000,zipAutoMode:false});
+  const storage=makeStorage({pasteTextThreshold:5000,zipAutoMode:false,splitLongImageZip:false});
   const original=storage.legacyValue;
   storage.fail=true;
   const first=openRuntime(storage);
@@ -686,4 +686,21 @@ test("reload safety protects pending text, files and generating responses withou
   processing = true;
   await status("busy");
   assert.equal(storage.writes,0);
+});
+
+test("new optional features are off on legacy settings and preserve transactional preference semantics", async () => {
+  const storage=makeStorage({screenOptimization:true,zipAutoMode:true});
+  const runtime=openRuntime(storage);
+  await runtime.ready;
+  const request=(type, values)=>runtime.request(type,values);
+  assert.equal((await request("get-state")).settings.dictationTextDefault,false);
+  assert.equal((await request("get-state")).settings.splitLongImageZip,false);
+  assert.equal(runtime.attachment().splitLongImageZip,false);
+  assert.equal((await request("diagnostic-snapshot")).dictationText,"disabled");
+  assert.equal((await request("patch-settings",{patch:{splitLongImageZip:true,dictationTextDefault:true}})).ok,true);
+  assert.equal(runtime.attachment().splitLongImageZip,true);
+  assert.equal((await request("export-state")).state.settings.dictationTextDefault,true);
+  assert.equal((await request("patch-settings",{patch:{splitLongImageZip:"false"}})).settings.splitLongImageZip,true);
+  assert.equal((await request("reset-settings")).settings.dictationTextDefault,false);
+  assert.equal(runtime.attachment().splitLongImageZip,false);
 });

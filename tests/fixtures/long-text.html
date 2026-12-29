@@ -43,6 +43,7 @@
       setTimeout(async()=>{
         try{
           const files=Array.from(event.target.files||[]);
+          event.target.value="";
           for(const file of files){
             received.push({
               name:file.name,

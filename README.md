@@ -3,9 +3,9 @@
 > 나: 이전 답변 한 줄만 다시 볼게.  
 > 스크롤바: **2부 시작합니다.**
 
-긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장 프로그램입니다.
+긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장과 독립 Windows 보조 프로그램입니다. 웹 확장은 Windows 프로그램 없이 동작합니다.
 
-**[⬇️ v0.9.0 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.9.0/GPT-Tweaks-v0.9.0.zip)** · [릴리스 기록](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.9.0) · [MIT](LICENSE)
+**[⬇️ v0.10.0 웹 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.10.0/GPT-Tweaks-v0.10.0.zip)** · [Windows 도구 및 갱신 도구](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.10.0) · [MIT](LICENSE)
 
 ## 뭐가 편해지나요?
 
@@ -18,6 +18,13 @@
 **⌨️ 줄만 바꾸려다가 보내 버렸을 때**  
 확장은 전송·줄바꿈 키에 개입하지 않습니다. 원하는 키는 ChatGPT 자체 설정에서 바꾸세요.
 
+## 0.10.0
+
+- 닷츠의 늦게 활성화되는 작성창과 ZIP 개수 계산을 보완합니다. 긴 이미지 분할 ZIP을 별도 설정으로 켜면 원본과 읽기용 PNG 조각을 보존합니다. 지원되지 않는 첨부는 원래 동작 또는 로컬 파일 저장으로 복구합니다.
+- 화면 최적화·새 탭 제스처·활동 패널 설정은 웹 확장에 유지합니다. 받아쓰기 글 보기 기능은 확인된 접근성 상태에서만 실험적으로 전환합니다(기본 OFF).
+- Windows 독립 프로그램은 명시적 파일·텍스트 변환과 UI Automation 기능을 제공하는 별도 배포물입니다. 앱별 UIA 지원은 실제 앱에 노출된 상태에 따라 제한됩니다.
+- 자동 검사 및 합성 환경으로 검사합니다. 실제 Brave/Windows ChatGPT 첨부·받아쓰기·속도는 이번 버전에서 실기하지 않았습니다. 기존 사용자 파일을 자동 전송하지 않습니다.
+
 ## 0.9.0
 
 - 닷츠 요약은 기본으로 열고, 완료 활동은 기본으로 접습니다. 각각 설정 가능하며 직접 조작한 상태를 존중합니다.
@@ -28,9 +35,13 @@
 
 ## 설치
 
-1. 위의 **v0.9.0 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.9.0.zip`을 받으세요.
+1. 위의 **v0.10.0 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.10.0.zip`을 받으세요.
 2. Chrome은 `chrome://extensions`, Brave는 `brave://extensions`에서 **개발자 모드**를 켭니다.
 3. **압축해제된 확장 프로그램을 로드**를 눌러 `manifest.json`이 있는 폴더를 고르고, ChatGPT 탭을 새로고침합니다.
+
+### Windows 보조 도구·웹 갱신
+
+Windows 보조 도구는 웹 ZIP과 별개입니다. 릴리스의 Windows ZIP을 풀고 그 안의 설명에 따라 실행하세요. 공식 앱에 내장된 확장이 아니며 마이크를 시작하거나 메시지를 보내지 않습니다. 기존 웹 설치를 갱신하려면 기존 업데이트 경로 또는 별도 갱신 도구의 설명을 따릅니다.
 
 ## 적용 범위
 

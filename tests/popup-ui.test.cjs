@@ -16,11 +16,17 @@ test("popup renders a compact consistent UI with only 1000/2500/5000 TXT choices
     await page.addStyleTag({content:fs.readFileSync(path.join(root,"popup.css"),"utf8")});
     await page.evaluate(()=>{
       let value=1000;
+      let splitLongImageZip=false;
+      let dictationTextDefault=false;
       window.chrome={
         runtime:{getManifest:()=>({version:"0.7.6"})},
         tabs:{query:async()=>[{id:1}],sendMessage:async(_id,message)=>{
-          if(message.type==="patch-settings")value=message.patch.pasteTextThreshold;
-          return {ok:true,version:"0.7.6",surface:"chat",settings:{pasteTextThreshold:value,chatMaxWidth:1400,wideChat:true,screenOptimization:true,newChatLink:true,menuLinks:true,sendShortcut:"Ctrl+Enter",newlineShortcut:"Enter"}};
+          if(message.type==="patch-settings"){
+            if (Object.hasOwn(message.patch,"pasteTextThreshold")) value=message.patch.pasteTextThreshold;
+            if (Object.hasOwn(message.patch,"splitLongImageZip")) splitLongImageZip=message.patch.splitLongImageZip;
+            if (Object.hasOwn(message.patch,"dictationTextDefault")) dictationTextDefault=message.patch.dictationTextDefault;
+          }
+          return {ok:true,version:"0.7.6",surface:"chat",settings:{pasteTextThreshold:value,splitLongImageZip,dictationTextDefault,chatMaxWidth:1400,wideChat:true,screenOptimization:true,newChatLink:true,menuLinks:true,sendShortcut:"Ctrl+Enter",newlineShortcut:"Enter"}};
         }}
       };
     });
@@ -34,9 +40,15 @@ test("popup renders a compact consistent UI with only 1000/2500/5000 TXT choices
     }));
     assert.deepEqual(layout.options,["1000","2500","5000"]);
     assert.equal(await page.locator("#pasteTextThreshold option").count(),3);
-    assert.deepEqual(layout.checks,[[18,18],[18,18],[18,18],[18,18],[18,18],[18,18]]);
+    assert.deepEqual(layout.checks,[[18,18],[18,18],[18,18],[18,18],[18,18],[18,18],[18,18],[18,18]]);
     assert.equal(layout.width,340);
     assert.equal(await page.locator("#pasteTextThreshold").inputValue(),"1000");
+    assert.equal(await page.locator("#splitLongImageZip").isChecked(),false);
+    await page.locator("#splitLongImageZip").check();
+    await page.waitForFunction(()=>document.getElementById("splitLongImageZip").checked);
+    assert.equal(await page.locator("#dictationTextDefault").isChecked(),false);
+    await page.locator("#dictationTextDefault").check();
+    await page.waitForFunction(()=>document.getElementById("dictationTextDefault").checked);
     await page.locator("#pasteTextThreshold").selectOption("5000");
     await page.waitForFunction(()=>document.getElementById("pasteTextThreshold").value==="5000");
   } finally {await browser.close();}

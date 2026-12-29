@@ -70,7 +70,7 @@ function openAttachmentRuntime({navigation = true, threshold = 1000, zipAutoMode
       getAttribute() {return "";}, matches() {return disabled;},
       dispatchEvent() {
         // A deliberately delayed consumer reads the live selection.
-        setTimer(() => received.push(Array.from(this.files, f => f.name)), 10);
+        setTimer(() => { received.push(Array.from(this.files, f => f.name)); this.files = []; }, 10);
       }
     };
     (outside ? globalInputs : inputs).push(input);
@@ -366,4 +366,17 @@ test("without a committed settings snapshot paste remains native; a later snapsh
   assert.equal(paste(),true);
   await r.drain();
   assert.equal(r.received.length,1);
+});
+
+
+test("a retained existing selection is never cleared or overwritten", async () => {
+  const r = openAttachmentRuntime();
+  const input = r.addInput({id:"upload-files",accept:"text/plain"});
+  const previous = {name:"original.txt"};
+  input.files = [previous];
+  const event = {preventDefault() {throw Error("occupied input intercepted");},stopImmediatePropagation() {}};
+  assert.equal(r.api.handleLongTextPaste(event,r.composer,"가".repeat(1000),1000),false);
+  await assert.rejects(r.api.deliverFileGroup(r.task(),"txt-upload","file",[txt]),/UPLOAD_INPUT_MISSING/);
+  assert.deepEqual(input.files,[previous]);
+  assert.deepEqual(r.received,[]);
 });

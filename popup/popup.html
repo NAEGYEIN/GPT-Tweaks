@@ -25,6 +25,10 @@
         <input id="newChatInstant" type="checkbox">
       </label>
       <label class="toggle-row">
+        <span><b>받아쓰기 글 보기 (실험)</b><small>숨김 상태를 확인한 녹음에서만 자동 표시</small></span>
+        <input id="dictationTextDefault" type="checkbox">
+      </label>
+      <label class="toggle-row">
         <span><b>화면 최적화</b><small>화면 밖 과거 메시지 렌더링 유예</small></span>
         <input id="screenOptimization" type="checkbox">
       </label>
@@ -50,7 +54,11 @@
 
     <section class="card">
       <h2>첨부</h2>
-      <p class="muted compact">Z: 이미지 자동 분류·ZIP (최대 500MB)</p>
+      <p class="muted compact">Z: 이미지 자동 분류·ZIP (최대 500MiB)</p>
+      <label class="toggle-row">
+        <span><b>긴 이미지 분할 ZIP</b><small>원본과 읽기용 조각을 함께 묶기 · 선택 기능</small></span>
+        <input id="splitLongImageZip" type="checkbox">
+      </label>
       <div class="field">
         <label for="pasteTextThreshold">긴 텍스트 자동 첨부</label>
         <select id="pasteTextThreshold">

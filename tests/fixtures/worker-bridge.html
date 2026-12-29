@@ -75,6 +75,7 @@
    for(const input of form.querySelectorAll('input[type=file]')) input.addEventListener("change",async event=>{
      try{
        const files=Array.from(event.target.files||[]);
+       event.target.value="";
        if(stage===0){
          if(event.target.id!=="upload-images")throw Error("ordinary-not-image-input");
          if(files.length!==1||files[0].name!=="screenshot.png"||files[0].name.endsWith(".zip"))throw Error("ordinary-not-native");
@@ -119,7 +120,7 @@
    document.getElementById("generating").hidden=false;overlay.hidden=false;
    const dt=transfer(webtoonFiles());
    const e=new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,composed:true});
-   document.body.dispatchEvent(e);
+   document.getElementById("prompt-textarea").dispatchEvent(e);
    if(!e.defaultPrevented){root.dataset.result="drop-not-captured";return;}
  }
  function runMixed(){

@@ -2,7 +2,7 @@
   'use strict';
 
   const APP = 'cgpui';
-  const VERSION = '0.9.0';
+  const VERSION = '0.10.0';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -14,7 +14,8 @@
       screenOptimization: true,
       dotsAutoSummary: true, dotsCollapseCompleted: true,
       newChatInstant: false,
-      zipAutoMode: true,
+      zipAutoMode: true, splitLongImageZip: false,
+      dictationTextDefault: false,
     },
   };
   let state = clone(DEFAULTS);
@@ -61,6 +62,7 @@
     document.documentElement.dataset.cgpuiAttachmentSettings = JSON.stringify({
       pasteTextThreshold: state.settings.pasteTextThreshold,
       zipAutoMode: state.settings.zipAutoMode,
+      splitLongImageZip: state.settings.splitLongImageZip,
     });
   }
 
@@ -809,6 +811,7 @@
       publishSurfaceState(next, false);
       return false;
     }
+    stopDictationAttempt();
     currentSurface = next;
     publishSurfaceState(next, true);
 
@@ -1822,6 +1825,10 @@
   let scopedMutationObserver = null;
   let composerLifecycleObserver = null;
   let composerLifecycleRoot = null;
+  const dotsComposerAttributeHosts = new Set();
+  const dotsComposerScope = 'form,[data-dot-composer][data-codex-composer-root],footer,[data-testid="composer"],[data-type="unified-composer"]';
+  const dotsComposerAttributes = ['disabled','readonly','aria-disabled','aria-readonly','contenteditable',
+    'role','aria-label','aria-labelledby','placeholder','hidden','inert','aria-hidden','open','style','class'];
 
   function composerLifecycleCandidate() {
     if (isProjectLanding()) return projectComposerContext()?.root || document.querySelector('main') || document.body;
@@ -1882,6 +1889,31 @@
       seen.add(root);
       try { scopedMutationObserver.observe(root, options); } catch {}
     };
+    dotsComposerAttributeHosts.clear();
+    if (attachmentDotsLocation() && currentSurface !== 'work') {
+      // A native composer can mount disabled and finish hydration via attributes
+      // alone. Watch only its bounded candidate controls and visibility ancestry,
+      // not the historical transcript or the entire document subtree.
+      const direct = node => {
+        if (!node || dotsComposerAttributeHosts.has(node)) return;
+        dotsComposerAttributeHosts.add(node);
+        observe(node,{childList:true,subtree:false,attributes:true,attributeFilter:dotsComposerAttributes});
+      };
+      for (const editor of document.querySelectorAll(nativeEditor + ',[role="textbox"][contenteditable],[data-dot-composer] [contenteditable]')) {
+        if (isOwnedNode(editor) || editor.closest('nav,aside') ||
+            !editor.closest('main,' + ownedDialog)) continue;
+        const host = editor.closest(dotsComposerScope);
+        if (!host || host.matches('body,html,main') ||
+            host.closest('nav,aside')) continue;
+        direct(editor);
+        // Include a disabled native plus: ownership recognition intentionally
+        // rejects it until it becomes usable.
+        for (const plus of host.querySelectorAll(PROJECT_PLUS_SELECTOR)) direct(plus);
+        for (let ancestor = host; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+          direct(ancestor);
+        }
+      }
+    }
     for (const root of document.querySelectorAll(`${NAV_SELECTOR},${SURFACE_HOST_SELECTOR},${EXPLORE_SELECTOR}`)) {
       observe(root, {
         childList:true, subtree:true, attributes:true,
@@ -1953,16 +1985,20 @@
   let dotsPanelRoute = '';
   let dotsPanelAttempted = new Set();
   let dotsPanelObserver = null, dotsPanelFrame = 0, dotsPanelStopTimer = 0, dotsPanelLateTimer = 0;
+  let dotsPanelObservedRoots = [], dotsPanelGlobalDiscovery = false;
   let dotsPanelMountWindowUsed = false, dotsPanelResumeWindowUsed = false;
   let dotsPanelWasHidden = document.visibilityState === 'hidden';
   let dotsPanelSettingsStamp = '';
-  function dotsPanelPending() {
-    return Object.entries(dotsPanelRules).some(([kind,rule]) =>
-      state.settings[rule.setting] !== false && !dotsPanelManual.has(kind) && !dotsPanelAttempted.has(kind));
+  function dotsPanelPendingKinds() {
+    return Object.keys(dotsPanelRules).filter(kind => state.settings[dotsPanelRules[kind].setting] !== false &&
+      !dotsPanelManual.has(kind) && !dotsPanelAttempted.has(kind));
   }
+  function dotsPanelPending() { return dotsPanelPendingKinds().length > 0; }
   function stopDotsPanelObserver() {
     dotsPanelObserver?.disconnect();
     dotsPanelObserver = null;
+    dotsPanelObservedRoots = [];
+    dotsPanelGlobalDiscovery = false;
     clearTimeout(dotsPanelStopTimer);
     dotsPanelStopTimer = 0;
   }
@@ -2019,38 +2055,103 @@
     return list[0].getClientRects().length ? true : null;
   }
 
+  const DOTS_PANEL_GROUP = '[role="group"]';
+  const DOTS_PANEL_REGION = '[role="region"],section';
+  const DOTS_PANEL_LABEL = /^dot 패널$|^dot panel$/i;
+  const DOTS_PANEL_CONTROL_LABEL = /^dot 제어$|^dot controls$/i;
+  const DOTS_PANEL_HISTORY_LABEL = /^활동 내역$|^Activity history$/i;
+  function dotsPanelRoots(kind, observation = false) {
+    const role = kind === 'summary' ? DOTS_PANEL_GROUP : DOTS_PANEL_REGION;
+    const label = kind === 'summary' ? DOTS_PANEL_CONTROL_LABEL :
+      observation ? DOTS_PANEL_LABEL : DOTS_PANEL_HISTORY_LABEL;
+    return [...document.querySelectorAll(':is(' + role + '):is([aria-label],[aria-labelledby])')].filter(root =>
+      !root.closest(DOTS_PANEL_EXCLUDED) && label.test(dotsPanelRegionName(root)));
+  }
+
+  function isDotsPanelControl(node, kind) {
+    if (node.closest(DOTS_PANEL_EXCLUDED) ||
+        node.closest('[hidden],[inert],[aria-hidden="true"]') || node.matches(':disabled,[aria-disabled="true"]')) return false;
+    const namedRegion = kind === 'summary'
+      ? dotsPanelLandmark(node, DOTS_PANEL_GROUP, DOTS_PANEL_CONTROL_LABEL)
+      : dotsPanelLandmark(node, DOTS_PANEL_REGION, DOTS_PANEL_HISTORY_LABEL);
+    if (!namedRegion || (kind === 'completed' && !dotsPanelLandmark(namedRegion, DOTS_PANEL_REGION, DOTS_PANEL_LABEL))) return false;
+    if (!dotsPanelRules[kind].label.test(panelName(node))) return false;
+    const style = getComputedStyle(node);
+    return style.visibility === 'visible' && style.display !== 'none' && !!node.getClientRects().length;
+  }
+
   function findDotsPanelControl(kind, allowUnknown = false) {
     if (!isDotsScreenRoute()) return null;
-    const rule = dotsPanelRules[kind];
-    const rootSelector = kind === 'summary'
-      ? '[role="group"][aria-label],[role="group"][aria-labelledby]'
-      : '[role="region"][aria-label],[role="region"][aria-labelledby],section[aria-label],section[aria-labelledby]';
-    const rootLabel = kind === 'summary' ? /^dot 제어$|^dot controls$/i : /^활동 내역$|^Activity history$/i;
-    const roots = [...document.querySelectorAll(rootSelector)].filter(root => rootLabel.test(dotsPanelRegionName(root)));
-    const controls = new Set(roots.flatMap(root => [...root.querySelectorAll(DOTS_PANEL_CONTROLS)]));
-    const matches = [...controls].filter(node => {
-      if (node.closest(DOTS_PANEL_EXCLUDED) ||
-          node.closest('[hidden],[inert],[aria-hidden="true"]') || node.matches(':disabled,[aria-disabled="true"]')) return false;
-      const namedRegion = kind === 'summary'
-        ? dotsPanelLandmark(node,'[role="group"]',/^dot 제어$|^dot controls$/i)
-        : dotsPanelLandmark(node,'[role="region"],section',/^활동 내역$|^Activity history$/i);
-      if (!namedRegion || (kind === 'completed' &&
-        !dotsPanelLandmark(namedRegion,'[role="region"],section',/^dot 패널$|^dot panel$/i))) return false;
-      if (!rule.label.test(panelName(node)) || (!allowUnknown && dotsPanelControlState(node, kind) === null)) return false;
-      const style = getComputedStyle(node);
-      return style.visibility === 'visible' && style.display !== 'none' && !!node.getClientRects().length;
-    });
-    return matches.length === 1 ? matches[0] : null;
+    const controls = new Set(dotsPanelRoots(kind).flatMap(root => [...root.querySelectorAll(DOTS_PANEL_CONTROLS)]));
+    const matches = [...controls].filter(node => isDotsPanelControl(node, kind));
+    if (matches.length !== 1 || (!allowUnknown && dotsPanelControlState(matches[0], kind) === null)) return null;
+    return matches[0];
+  }
+
+  function bindDotsPanelObservation() {
+    if (!dotsPanelObserver || !document.body) return;
+    const groups = dotsPanelPendingKinds().map(kind => dotsPanelRoots(kind, true));
+    const roots = [...new Set(groups.flat())];
+    const broad = groups.some(group => !group.length);
+    if (broad === dotsPanelGlobalDiscovery && roots.length === dotsPanelObservedRoots.length &&
+        roots.every((root, index) => root === dotsPanelObservedRoots[index])) return;
+    dotsPanelObserver.disconnect();
+    dotsPanelObservedRoots = roots;
+    dotsPanelGlobalDiscovery = broad;
+    const labelAttributes = ['role','aria-label','aria-labelledby'];
+    if (broad) {
+      // A landmark might mount anywhere during initial hydration. Do not watch
+      // button state across body: that belongs only to recognized panel roots.
+      dotsPanelObserver.observe(document.body,{subtree:true,childList:true,attributes:true,
+        attributeFilter:labelAttributes});
+    }
+    const scopes = new Set(roots);
+    for (const root of roots) {
+      dotsPanelObserver.observe(root,{subtree:true,childList:true,attributes:true,
+        attributeFilter:[...labelAttributes,'aria-expanded','aria-pressed','aria-controls','title',
+          'open','hidden','inert','aria-hidden','disabled','aria-disabled']});
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        if (scopes.has(parent) || (broad && parent === document.body)) continue;
+        scopes.add(parent);
+        // Losing an ancestor is observable without watching its descendants.
+        dotsPanelObserver.observe(parent,{childList:true,attributes:true,
+          attributeFilter:['hidden','inert','aria-hidden']});
+      }
+    }
+  }
+
+  function dotsPanelMutations(records) {
+    if (dotsPanelObservedRoots.some(root => !root.isConnected)) { scheduleDotsPanels(); return; }
+    for (const record of records) {
+      const host = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (!host || isOwnedNode(host) || host.closest(DOTS_PANEL_EXCLUDED)) continue;
+      const inside = dotsPanelObservedRoots.some(root => root.contains(host));
+      if (record.type === 'attributes') {
+        if (inside || host.matches(DOTS_PANEL_BOUNDARY) ||
+            dotsPanelObservedRoots.some(root => host.contains(root))) { scheduleDotsPanels(); return; }
+      } else {
+        const shape = inside ? DOTS_PANEL_CONTROLS + ',' + DOTS_PANEL_BOUNDARY : DOTS_PANEL_BOUNDARY;
+        // Text and arbitrary buttons outside recognized landmarks are not panel work.
+        if (nodesContainSelector([...record.addedNodes,...record.removedNodes],shape) ||
+            (inside && host.closest(DOTS_PANEL_CONTROLS + ',[role="heading"],h1,h2,h3,h4,h5,h6'))) {
+          scheduleDotsPanels(); return;
+        }
+      }
+    }
   }
 
   function syncDotsPanels() {
     if (!isDotsScreenRoute() || document.visibilityState === 'hidden') return;
     resetDotsPanelRoute();
+    if (!dotsPanelPending()) { cancelDotsPanelChecks(); return; }
+    bindDotsPanelObservation();
+    const route = dotsPanelRoute;
     // Defer while the user edits or holds a selection; never move their focus.
     if (document.activeElement?.closest?.('input,textarea,[contenteditable="true"]') ||
         document.getSelection()?.isCollapsed === false) return;
-    for (const [kind,rule] of Object.entries(dotsPanelRules)) {
-      if (state.settings[rule.setting] === false || dotsPanelManual.has(kind) || dotsPanelAttempted.has(kind)) continue;
+    for (const kind of dotsPanelPendingKinds()) {
+      if (route !== dotsScreenRouteKey() || document.visibilityState === 'hidden') return;
+      const rule = dotsPanelRules[kind];
       const node = findDotsPanelControl(kind);
       if (!node) continue;
       const current = dotsPanelControlState(node, kind);
@@ -2061,6 +2162,7 @@
       if (current !== rule.wanted) node.click();
     }
     if (!dotsPanelPending()) cancelDotsPanelChecks();
+    else bindDotsPanelObservation();
   }
 
   function scheduleDotsPanels() {
@@ -2091,25 +2193,8 @@
     if (!dotsPanelPending() || document.visibilityState === 'hidden') { cancelDotsPanelChecks(); return; }
     if (!dotsPanelObserver && !dotsPanelMountWindowUsed && document.body) {
       dotsPanelMountWindowUsed = true;
-      dotsPanelObserver = new MutationObserver(records => {
-        // Avoid scanning/rendering history, and ignore text/composer streaming.
-        for (const record of records) {
-          const host = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-          if (!host || host.closest(DOTS_PANEL_EXCLUDED)) continue;
-          if (record.type === 'attributes') {
-            if (host.matches(DOTS_PANEL_CONTROLS + ',details') || host.matches(DOTS_PANEL_BOUNDARY)) {
-              scheduleDotsPanels(); return;
-            }
-          } else if ([...record.addedNodes,...record.removedNodes].some(node =>
-            node.nodeType === 1 && !node.closest(DOTS_PANEL_EXCLUDED) &&
-            (node.matches(DOTS_PANEL_CONTROLS + ',' + DOTS_PANEL_BOUNDARY) ||
-             node.querySelector(DOTS_PANEL_CONTROLS + ',' + DOTS_PANEL_BOUNDARY)))) {
-            scheduleDotsPanels(); return;
-          }
-        }
-      });
-      dotsPanelObserver.observe(document.body,{subtree:true,childList:true,attributes:true,
-        attributeFilter:['aria-expanded','aria-pressed','aria-label','title','open','hidden','aria-hidden']});
+      dotsPanelObserver = new MutationObserver(dotsPanelMutations);
+      bindDotsPanelObservation();
       // Only observe the short initial mount window. One trailing read catches
       // a slower native mount without observing the body between attempts.
       dotsPanelStopTimer = setTimeout(stopDotsPanelObserver, 8000);
@@ -2143,7 +2228,7 @@
       for (const kind of Object.keys(dotsPanelRules)) {
         if (!dotsPanelRules[kind].label.test(name) && (kind !== 'summary' || !/^(요약 닫기|Close summary|닫기|Close)$/i.test(name))) continue;
         const control = findDotsPanelControl(kind, true);
-        if (control && (control === target || control.contains(target))) {
+        if (clicked.matches(DOTS_PANEL_CONTROLS) && isDotsPanelControl(clicked, kind)) {
           dotsPanelManual.add(kind);
           if (kind === 'summary' && dotsPanelPending()) {
             dotsPanelMountWindowUsed = false;
@@ -2180,7 +2265,159 @@
     refreshDotsPanels();
   }
 
+  // Semantic adapter, not a claim about ChatGPT's current DOM. Only an
+  // explicitly labelled native recording, an associated transcript region,
+  // and agreement between disclosure and visibility are actionable. No
+  // waveform/class guesses, transcript reads, microphone or Send actions.
+  const DICTATION_BUTTON = 'button[type="button"][aria-label]';
+  const DICTATION_SESSION = '[role="group"][aria-label],[role="region"][aria-label]';
+  const dictationSessionName = /^(?:voice dictation|live dictation|dictation|음성 받아쓰기|실시간 받아쓰기|받아쓰기)$/i;
+  const dictationStartName = /^(?:dictate|start (?:voice )?dictation|받아쓰기 시작|음성 받아쓰기 시작|음성 입력 시작)$/i;
+  const dictationEndName = /^(?:stop (?:voice )?dictation|cancel (?:voice )?dictation|받아쓰기 (?:중지|정지|취소)|음성 받아쓰기 (?:중지|취소)|녹음 (?:중지|취소))$/i;
+  const dictationShowName = /^(?:show transcript|show dictation transcript|받아쓰기 텍스트 표시|전사 표시)$/i;
+  const dictationHideName = /^(?:hide transcript|hide dictation transcript|받아쓰기 텍스트 숨기기|전사 숨기기)$/i;
+  const dictationTextName = /^(?:transcript|dictation transcript|받아쓰기 텍스트|전사)$/i;
+  const dictationRecordingName = /^(?:recording|recording in progress|녹음 중)$/i;
+  const dictationUnavailable = '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]';
+  const ariaName = node => (node?.getAttribute('aria-label') || '').trim();
+  const canUseDictationControl = node =>
+    !isOwnedNode(node) && !node.matches(':disabled') && !node.closest(dictationUnavailable) && visible(node);
+  let dictationAttempt = null;
+  let dictationDiagnostic = 'not-verified';
+
+  function dictationOwner() {
+    if (currentSurface !== 'chat' && currentSurface !== 'dots') return null;
+    return isProjectLanding() ? projectComposerContext() : nativeOwnedComposer();
+  }
+
+  function dictationGroups(root) {
+    return [...(root.querySelectorAll?.(DICTATION_SESSION) || [])].filter(node =>
+      dictationSessionName.test(ariaName(node)) && !node.closest(dictationUnavailable) && visible(node));
+  }
+
+  function dictationRecordingIndicators(group) {
+    return [...group.querySelectorAll('[role="status"][aria-label]')].filter(node =>
+      dictationRecordingName.test(ariaName(node)) && !node.closest(dictationUnavailable) && visible(node));
+  }
+
+  function readDictationDisclosure(root) {
+    const groups = dictationGroups(root);
+    if (groups.length !== 1) return null;
+    const group = groups[0];
+    if (dictationRecordingIndicators(group).length !== 1) return null;
+    const toggles = [...group.querySelectorAll(DICTATION_BUTTON)].filter(node =>
+      dictationTextName.test(ariaName(node)) || dictationShowName.test(ariaName(node)) ||
+      dictationHideName.test(ariaName(node)));
+    if (toggles.length !== 1) return null;
+    const toggle = toggles[0], name = ariaName(toggle);
+    if (!canUseDictationControl(toggle)) return null;
+    const expanded = toggle.getAttribute('aria-expanded');
+    if (expanded !== 'true' && expanded !== 'false') return null;
+    if ((dictationShowName.test(name) && expanded !== 'false') ||
+        (dictationHideName.test(name) && expanded !== 'true')) return null;
+    const id = toggle.getAttribute('aria-controls');
+    if (!id || /\s/.test(id)) return null;
+    const targets = document.querySelectorAll('#' + CSS.escape(id));
+    const transcript = targets.length === 1 ? targets[0] : null;
+    if (!transcript || !group.contains(transcript) || !transcript.matches('[role="region"]') ||
+        !dictationTextName.test(ariaName(transcript))) return null;
+    const hidden = transcript.matches('[hidden],[aria-hidden="true"]') && !visible(transcript);
+    const shown = !transcript.closest(dictationUnavailable) && visible(transcript);
+    if ((expanded === 'false' && !hidden) || (expanded === 'true' && !shown)) return null;
+    return {group, toggle, shown};
+  }
+
+  function stopDictationAttempt(status = 'not-verified') {
+    dictationDiagnostic = status;
+    if (!dictationAttempt) return;
+    dictationAttempt.observer.disconnect();
+    clearTimeout(dictationAttempt.timer);
+    if (dictationAttempt.frame) cancelAnimationFrame(dictationAttempt.frame);
+    dictationAttempt = null;
+  }
+
+  function checkDictationAttempt(attempt) {
+    if (dictationAttempt !== attempt) return;
+    attempt.frame = 0;
+    const focus = document.activeElement;
+    const focusLeft = focus && focus !== document.body && focus !== document.documentElement && !attempt.root.contains(focus);
+    if (state.settings.dictationTextDefault !== true || document.visibilityState !== 'visible' ||
+        !document.hasFocus() || focusLeft || attempt.href !== location.href || attempt.surface !== surfaceSerial ||
+        !attempt.root.isConnected || !attempt.root.contains(attempt.editor)) {
+      stopDictationAttempt();
+      return;
+    }
+    const owner = dictationOwner();
+    if (owner?.root !== attempt.root || owner.editor !== attempt.editor) return;
+    const current = readDictationDisclosure(attempt.root);
+    if (!current) return; // A short, event-bounded mount may still complete.
+    if (attempt.group && current.group !== attempt.group) { stopDictationAttempt('unconfirmed'); return; }
+    if (current.shown) { stopDictationAttempt('shown'); return; }
+    if (attempt.invoked) return;
+    attempt.group = current.group;
+    attempt.invoked = true; // A lost acknowledgement must not send a second click.
+    current.toggle.click();
+  }
+
+  function observeDictationStart(event) {
+    if (!event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        event.altKey || event.shiftKey || state.settings.dictationTextDefault !== true ||
+        document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    const button = event.target?.closest?.(DICTATION_BUTTON);
+    if (!button || !canUseDictationControl(button)) return;
+    const name = ariaName(button);
+    if (dictationAttempt?.root.contains(button) &&
+        (dictationEndName.test(name) || dictationTextName.test(name) ||
+         dictationShowName.test(name) || dictationHideName.test(name))) {
+      stopDictationAttempt('manual');  // User retains control for this recording.
+      return;
+    }
+    if (!dictationStartName.test(name)) return;
+    const owner = dictationOwner();
+    if (!owner || !owner.root.contains(button) || owner.editor.contains(button) ||
+        dictationGroups(owner.root).some(group => dictationRecordingIndicators(group).length)) return;
+    const starts = [...owner.root.querySelectorAll(DICTATION_BUTTON)].filter(node =>
+      dictationStartName.test(ariaName(node)) && canUseDictationControl(node));
+    if (starts.length !== 1 || starts[0] !== button) return;
+    stopDictationAttempt('checking');
+    const attempt = {root:owner.root, editor:owner.editor, href:location.href,
+      surface:surfaceSerial, frame:0, invoked:false, group:null, timer:0, observer:null};
+    const queue = () => {
+      if (dictationAttempt === attempt && !attempt.frame)
+        attempt.frame = requestAnimationFrame(() => checkDictationAttempt(attempt));
+    };
+    attempt.observer = new MutationObserver(records => {
+      if (records.some(record => record.type === 'attributes' ||
+          [...record.addedNodes,...record.removedNodes].some(node => node.nodeType === 1))) queue();
+    });
+    attempt.observer.observe(owner.root,{childList:true,subtree:true,attributes:true,
+      attributeFilter:['aria-label','aria-expanded','aria-controls','role','id','hidden','aria-hidden',
+        'inert','disabled','aria-disabled']});
+    for (let parent = owner.root.parentElement; parent; parent = parent.parentElement)
+      attempt.observer.observe(parent,{childList:true});
+    attempt.timer = setTimeout(() => {
+      if (dictationAttempt === attempt)
+        stopDictationAttempt(attempt.invoked ? 'unconfirmed' : 'unsupported');
+    }, 4500);
+    dictationAttempt = attempt;
+    queue();
+  }
+
+  function installDictationHooks() {
+    document.addEventListener('click', observeDictationStart, true);
+    const leave = () => { if (dictationAttempt) stopDictationAttempt(); };
+    const reset = () => stopDictationAttempt();
+    addEventListener('popstate', reset);
+    addEventListener('pagehide', reset);
+    addEventListener('blur', leave);
+    window.navigation?.addEventListener('currententrychange', reset);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') leave();
+    }, true);
+  }
+
   function applyAll() {
+    if (state.settings.dictationTextDefault !== true) stopDictationAttempt();
     if (!document.body) return;
     refreshDotsPanels();
     if (!isChatSurface()) {
@@ -2223,6 +2460,8 @@
     for (const mutation of mutations) {
       const host = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
       if (isOwnedNode(host)) continue;
+      if (mutation.type === 'attributes' && typeof dotsComposerAttributeHosts !== 'undefined' &&
+          dotsComposerAttributeHosts.has(host)) return true;
       // Plain text child-list changes inside the editor do not mount or
       // replace composer controls. Keep structural and attribute detection.
       if (mutation.type === 'childList' &&
@@ -2233,6 +2472,8 @@
       }
       if (host?.closest?.('form[data-chatgpt-composer],form[data-type="unified-composer"],[data-testid*="composer" i],#thread-bottom')) return true;
       if (mutation.type !== 'childList') continue;
+      if (typeof dotsComposerAttributeHosts !== 'undefined' &&
+          (dotsComposerAttributeHosts.has(host) || dotsComposerAttributeHosts.has(host?.closest?.(dotsComposerScope)))) return true;
       for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
         if (node.nodeType !== 1 || isOwnedNode(node)) continue;
         if (
@@ -2463,12 +2704,13 @@
     applyAll();
     startScopedMutationObservers();
     document.addEventListener('focusin', event => {
-      if (attachmentDotsLocation() && event.target.closest?.(ownedDialog) && event.target.matches?.(nativeEditor)) {
-        refreshSurface(); ensureComposerControls();
+      if (attachmentDotsLocation() && event.target.matches?.(nativeEditor)) {
+        refreshSurface(); ensureComposerControls(); refreshScopedMutationRoots();
       }
     }, true);
     installScreenOptimizationInteractionHooks();
     installDotsPanelHooks();
+    installDictationHooks();
     let overlayPositionFrame = 0;
     const syncOverlayPositions = () => {
       if (!isChatSurface() || document.visibilityState !== 'visible' || overlayPositionFrame) return;
@@ -2599,6 +2841,8 @@
       ...(candidate ? {dotsOptimization:dotsOptimizationReport()} : {}),
       ...(dots ? {dotsPanels:{summary:panelDiagnostic('summary'),completed:panelDiagnostic('completed')},
         dotsLinks:{newChat:!!state.settings.newChatLink,menu:!!state.settings.menuLinks}} : {}),
+      dictationText: state.settings.dictationTextDefault !== true ? 'disabled' :
+        chat || dots ? dictationDiagnostic : 'unsupported',
       navigationTracking: typeof window.navigation?.addEventListener === 'function',
       composer: chat ? !!composerControlHost() :
         dots && typeof globalThis.__cgpuiOwnedComposer === 'function' ? !!globalThis.__cgpuiOwnedComposer() : null,
@@ -2607,25 +2851,33 @@
   }
 
   function reloadSafetySnapshot() {
-    if (globalThis.__cgpuiAttachmentBusy?.()) return {ok:true,status:'busy'};
+    if (globalThis.__cgpuiAttachmentBusy?.() || dictationAttempt) return {ok:true,status:'busy'};
     const editors = [...document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]')];
-    const hasDraft = editors.some(node => !node.disabled && !node.readOnly &&
-      String(node.value ?? node.textContent ?? '').replace(/[\s\u200b]/g, ''));
-    const fileSelected = [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
-    const generating = !!document.querySelector('[data-testid="stop-button"],[data-is-streaming="true"]');
-    if (hasDraft || fileSelected || generating) return {ok:true,status:'busy'};
-    // Historical attachments must not block a refresh. Inspect only bounded,
-    // native composer containers, including concurrent main/reply composers.
+    // Historical attachments and status controls must not block a refresh.
+    // Inspect only bounded native composer containers, including main/reply.
     const roots = new Set(editors.map(editor => editor.closest?.(
       'form,.composer-wrap,.conversation-footer,[data-testid*="composer" i],[data-type*="composer" i],#thread-bottom-container,#thread-bottom'
     )).filter(Boolean));
+    const dictation = [...new Set([...roots].flatMap(root => dictationGroups(root)))];
+    if (dictation.length === 1 && dictationRecordingIndicators(dictation[0]).length === 1)
+      return {ok:true,status:'busy'};
+    // An unresolved recorder cannot attest that reload is safe. Do not read
+    // transcript contents, even if the app renders them in an editor element.
+    const ambiguousDictation = dictation.length > 0 || [...roots].some(root =>
+      [...(root.querySelectorAll?.(DICTATION_BUTTON) || [])].some(node =>
+        dictationEndName.test(ariaName(node)) && canUseDictationControl(node)));
+    const hasDraft = editors.some(node => !dictation.some(group => group.contains(node)) &&
+      !node.disabled && !node.readOnly && String(node.value ?? node.textContent ?? '').replace(/[\s\u200b]/g, ''));
+    const fileSelected = [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
+    const generating = !!document.querySelector('[data-testid="stop-button"],[data-is-streaming="true"]');
+    if (hasDraft || fileSelected || generating) return {ok:true,status:'busy'};
     const surface = popupSurface();
     const context = surface === 'chat' ? {editor:composerAnchor(),root:composerControlHost()} :
       surface === 'dots' && typeof globalThis.__cgpuiOwnedComposer === 'function' ? globalThis.__cgpuiOwnedComposer() : null;
     if (context?.root) roots.add(context.root);
     const attachment = '[data-testid*="attachment" i],[data-testid*="file-chip" i]';
     if ([...roots].some(root => root.querySelector?.(attachment))) return {ok:true,status:'busy'};
-    return {ok:true,status:context?.root && editors.includes(context.editor) ? 'clear' : 'unknown'};
+    return {ok:true,status:!ambiguousDictation && context?.root && editors.includes(context.editor) ? 'clear' : 'unknown'};
   }
 
   function setupExtensionBridge() {

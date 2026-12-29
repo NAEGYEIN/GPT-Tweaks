@@ -9,6 +9,8 @@ const controls = {
   newChatInstant: $("newChatInstant"),
   newChatLink: $("newChatLink"),
   menuLinks: $("menuLinks"),
+  splitLongImageZip: $("splitLongImageZip"),
+  dictationTextDefault: $("dictationTextDefault"),
 
   pasteTextThreshold: $("pasteTextThreshold"),
 };
@@ -69,6 +71,8 @@ function render(snapshot) {
   controls.newChatInstant.checked = settings.newChatInstant === true;
   controls.newChatLink.checked = !!settings.newChatLink;
   controls.menuLinks.checked = !!settings.menuLinks;
+  controls.splitLongImageZip.checked = settings.splitLongImageZip === true;
+  controls.dictationTextDefault.checked = settings.dictationTextDefault === true;
   controls.pasteTextThreshold.value = String(settings.pasteTextThreshold);
   $("surface").textContent = surfaceLabel(snapshot.surface);
   $("version").textContent = "v" + displayVersion(snapshot.version || chrome.runtime.getManifest().version);
@@ -145,7 +149,7 @@ async function savePatch(patch) {
   }
 }
 
-for (const key of ["screenOptimization", "newChatLink", "menuLinks", "dotsAutoSummary", "dotsCollapseCompleted", "newChatInstant"]) {
+for (const key of ["screenOptimization", "newChatLink", "menuLinks", "dotsAutoSummary", "dotsCollapseCompleted", "newChatInstant", "splitLongImageZip", "dictationTextDefault"]) {
   controls[key].addEventListener("change", () => patch({ [key]: controls[key].checked }));
 }
 
@@ -169,7 +173,7 @@ $("reloadPage").addEventListener("click", async () => {
       if (result?.ok) status = result.status;
     } catch {}
     if (status === "busy") {
-      setNotice("현재 탭에 초안·첨부 또는 진행 중인 응답이 있어 새로고침하지 않았습니다.");
+      setNotice("현재 탭에 초안·첨부·받아쓰기 또는 진행 중인 응답이 있어 새로고침하지 않았습니다.");
       return;
     }
     // Recovery after a fresh installation still works without a message bridge,
@@ -238,6 +242,7 @@ function formatDiagnostic(report) {
     marked:'과거 메시지에 최적화 표시 적용됨(속도는 별도 검사)', unmarked:'목록은 연결됐지만 표시된 과거 메시지 없음'
   };
   const panelState = {disabled:"설정 꺼짐", unknown:"제어 버튼 미확인", open:"열림", closed:"접힘"};
+  const dictationState = {disabled:"설정 꺼짐", "not-verified":"지원 미확인", checking:"상태 확인 중", shown:"문자 표시 확인", unsupported:"지원되지 않거나 미확인", unconfirmed:"조작 결과 미확인", manual:"수동 변경 존중"};
   const linkState = value => value ? "설정 켜짐 · 실제 새 탭 미검사" : "설정 꺼짐";
   return [
     "확장 버전: " + String(report.version || "미확인"),
@@ -251,6 +256,7 @@ function formatDiagnostic(report) {
       "새 채팅 링크: " + linkState(report.dotsLinks.newChat),
       "메뉴 링크: " + linkState(report.dotsLinks.menu),
     ] : []),
+    ...(report.dictationText ? ["받아쓰기 글 보기: " + (dictationState[report.dictationText] || "미확인")] : []),
     "대화 이동 추적: " + flag(report.navigationTracking),
     "작성 영역: " + flag(report.composer),
     "ZIP 버튼: " + flag(report.toolbar) + (report.toolbar ? " · 파일 전달 미검사" : "")

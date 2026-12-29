@@ -99,7 +99,7 @@
       };
 
       port.postMessage({ type: "bridge-ready" });
-      worker.postMessage({ type: "start", entries: data.entries, maxBytes: data.maxBytes });
+      worker.postMessage({ type: "start", entries: data.entries, maxBytes: data.maxBytes, maxZipBytes: data.maxZipBytes });
     } catch (error) {
       finish({ type: "error", stage: "bridge", message: String(error.message || "EXTENSION_WORKER_UNAVAILABLE") });
     }

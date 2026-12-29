@@ -15,9 +15,9 @@ const manifest = JSON.parse(read("manifest.json"));
 const pkg = JSON.parse(read("package.json"));
 
 test("runtime and build metadata stay aligned", () => {
-  assert.equal(manifest.version, "0.9.0");
+  assert.equal(manifest.version, "0.10.0");
   assert.equal(pkg.version, manifest.version);
-  assert.match(tweaks, /const VERSION = '0\.9\.0'/);
+  assert.match(tweaks, /const VERSION = '0\.10\.0'/);
   assert.match(build, /dist", "extension"/);
   assert.match(build, /path\.join\(root, "store", "assets"\)/);
   assert.doesNotMatch(build, /cws|release/i);
@@ -48,9 +48,9 @@ test("attachment delivery is one-shot and bound to the receiving composer", () =
     "var composer = task.target.composer",
     "!composer.isConnected",
     "function deliverFileGroup(",
-    'await deliverFileGroup(task, stage, "image", plan.nativeImages)',
-    'await deliverFileGroup(task, stage, "file", plan.nativeOtherFiles)',
-    'await deliverFileGroup(task, stage, "file", [zipFile])'
+    'await fileDelivery(task, groups)',
+    'validateUploadPlan(task, groups.slice(i))',
+    'UPLOAD_INPUT_CHANGED'
   ]) assert.ok(content.includes(needle), "missing attachment boundary: " + needle);
   for (const removed of [
     "findLiveComposer", "routeKey", "routeSerial", "allowReenter",

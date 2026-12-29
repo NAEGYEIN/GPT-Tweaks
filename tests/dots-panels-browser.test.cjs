@@ -163,3 +163,70 @@ test('Dots disclosure retry covers background return and late mount without a pe
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 });
+
+test('Dots initial body discovery narrows to pending named roots and abandons detached controls', {
+  skip: process.env.RUN_DOTS_BROWSER !== '1' && 'Run in the isolated Chromium gate',
+  timeout: 30000
+}, async () => {
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath:process.env.DOTS_CHROMIUM || '/usr/bin/chromium',
+    headless:true,args:['--no-sandbox']});
+  const source=fs.readFileSync(path.join(__dirname,'../src/tweaks.js'),'utf8');
+  try {
+    const context=await browser.newContext();
+    await context.route('https://fixture.invalid/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',
+      body:'<!doctype html><main><div id="host"></div><textarea id="draft">draft stays</textarea></main>'}));
+    await context.addInitScript({content:`
+      localStorage.setItem('cgpui.settings.v1',JSON.stringify({dotsAutoSummary:true,dotsCollapseCompleted:false}));
+      window.chrome={runtime:{onMessage:{addListener(fn){window.__bridge=(m)=>new Promise(resolve=>fn(m,{},resolve));}}}};
+      const NativeObserver=window.MutationObserver;
+      window.panelWatches=[];
+      window.MutationObserver=class extends NativeObserver {
+        constructor(callback){super(callback);this.scopes=new Map();
+          if(callback.name==='dotsPanelMutations')panelWatches.push(this);}
+        observe(root,options){this.scopes.set(root,options);return super.observe(root,options);}
+        disconnect(){this.scopes.clear();return super.disconnect();}
+      };
+      window.panelScopes=()=>panelWatches.flatMap(w=>[...w.scopes].map(([root,options])=>({
+        id:root.id || root.tagName, subtree:!!options.subtree,attrs:options.attributeFilter||[]
+      })));
+      window.mountLandmark=(id='panel-root')=>{
+        document.getElementById('host').innerHTML='<div id="'+id+'" role="group" aria-label="dot 제어"></div>';
+        return document.getElementById(id);
+      };
+      window.mountControl=(root,state='false')=>{
+        root.innerHTML='<button aria-expanded="'+state+'">요약</button>';
+        const node=root.querySelector('button');node.onclick=()=>node.setAttribute('aria-expanded','true');return node;
+      };
+    `+source});
+    const page=await context.newPage();
+    const errors=[];page.on('pageerror',error=>errors.push(error.message));
+    await page.clock.install();
+    await page.goto('https://fixture.invalid/dots/scope-fixture');
+    await page.evaluate(()=>__bridge({app:'chatgpt-tweaks',type:'get-state'}));
+    await page.clock.runFor(100);
+    const scopes=async()=>page.evaluate(()=>panelScopes());
+    assert.deepEqual((await scopes()).filter(s=>s.id==='BODY'&&s.subtree).map(s=>s.attrs),
+      [['role','aria-label','aria-labelledby']]);
+    await page.evaluate(()=>mountLandmark());
+    await page.clock.runFor(100);
+    assert.equal((await scopes()).some(s=>s.id==='BODY'&&s.subtree),false);
+    assert.equal((await scopes()).some(s=>s.id==='panel-root'&&s.subtree&&s.attrs.includes('aria-expanded')),true);
+    await page.evaluate(()=>{
+      document.getElementById('draft').focus();
+      window.detachedSummary=mountControl(document.getElementById('panel-root'));
+      window.replacementSummary=mountControl(mountLandmark('replacement-root'));
+    });
+    await page.clock.runFor(100);
+    assert.equal((await scopes()).some(s=>s.id==='replacement-root'&&s.subtree),true);
+    assert.equal(await page.evaluate(()=>detachedSummary.getAttribute('aria-expanded')),'false');
+    assert.equal(await page.evaluate(()=>replacementSummary.getAttribute('aria-expanded')),'false');
+    await page.locator('#draft').blur();
+    await page.clock.runFor(100);
+    assert.equal(await page.evaluate(()=>replacementSummary.getAttribute('aria-expanded')),'true');
+    assert.equal(await page.evaluate(()=>detachedSummary.getAttribute('aria-expanded')),'false');
+    assert.deepEqual(await scopes(),[]);
+    assert.equal(await page.locator('#draft').inputValue(),'draft stays');
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});

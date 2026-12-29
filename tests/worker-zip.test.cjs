@@ -51,7 +51,8 @@ test("worker runtime uses the PoC-proven store pipeline", () => {
   assert.match(workerSource, /new Uint8Array\(data\.buffer\)/);
   assert.match(workerSource, /self\.postMessage\(result, transfer\)/);
   assert.match(workerSource, /WORKER_FILES_INCOMPLETE/);
-  assert.doesNotMatch(workerSource, /CompressionStream|createImageBitmap|crc32|file\.stream\(\)/);
+  assert.doesNotMatch(workerSource, /CompressionStream|crc32|file\.stream\(\)/);
+  assert.match(workerSource, /meta\.split !== true/);
 });
 
 const bridgeSource = fs.readFileSync(path.join(root, "src/zip-bridge.js"), "utf8");
