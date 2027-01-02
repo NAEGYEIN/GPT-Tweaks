@@ -19,6 +19,7 @@ internal sealed class ScopedDictation : IDisposable
     private readonly Thread _worker;
     private int _disposed;
     private long _focusEpoch, _eventEpoch;
+    private readonly long _observeUntil;
 
     // Each entry requires real, separate recording/visibility evidence for this exact package build
     // and localized composer/control contract. The generic read-only probe is never such evidence.
@@ -35,6 +36,7 @@ internal sealed class ScopedDictation : IDisposable
     internal ScopedDictation(bool observeOnly, Action<string> status, Action<string> evidence, Action finished)
     {
         _observeOnly = observeOnly;
+        _observeUntil = observeOnly ? Environment.TickCount64 + 45_000 : 0;
         _status = status;
         _evidence = evidence;
         _finished = finished;
@@ -68,7 +70,9 @@ internal sealed class ScopedDictation : IDisposable
         SignalChange();
     }
 
-    private bool Stopped => Volatile.Read(ref _disposed) != 0;
+    private bool Stopped => Volatile.Read(ref _disposed) != 0 ||
+        (_observeOnly && Environment.TickCount64 >= _observeUntil);
+
     private long FocusEpoch => Volatile.Read(ref _focusEpoch);
     private long EventEpoch => Volatile.Read(ref _eventEpoch);
 
@@ -84,11 +88,13 @@ internal sealed class ScopedDictation : IDisposable
         UIA3Automation? automation = null;
         AutomationElement? root = null;
         IDisposable? structure = null, properties = null;
+        DiagnosticSignals? diagnosticSignals = null;
         AppWindow? window = null;
         var session = new DictationSession();
         long subscriptionGeneration = 0, focus = 0, confirmBy = 0;
         var waits = new WaitHandle[] { _stop, _wake };
-        string? lastStatus = null, lastEvidence = null;
+        string? lastStatus = null;
+        var diagnostic = new DictationDiagnostic();
 
         void Status(string message)
         {
@@ -102,6 +108,8 @@ internal sealed class ScopedDictation : IDisposable
         void Clear()
         {
             Interlocked.Increment(ref subscriptionGeneration);
+            if (_observeOnly) diagnostic.BreakScope();
+            diagnosticSignals = null;
             confirmBy = 0;
             session.Reset();
             Release(ref properties);
@@ -117,14 +125,17 @@ internal sealed class ScopedDictation : IDisposable
             while (!Stopped)
             {
                 int timeout = confirmBy == 0 ? Timeout.Infinite : (int)Math.Clamp(confirmBy - Environment.TickCount64, 0, 1_250);
+                if (_observeOnly)
+                    timeout = (int)Math.Clamp(_observeUntil - Environment.TickCount64, 0, 45_000);
                 int signaled = WaitHandle.WaitAny(waits, timeout);
-                if (signaled == 0 || Stopped) break;
+                if (signaled == 0 || Stopped || (_observeOnly && signaled == WaitHandle.WaitTimeout)) break;
                 if (signaled == 1)
                 {
                     // Coalesce event bursts only after a signal. A pending write has one bounded
                     // readback timer; it never schedules another write.
                     int coalesce = confirmBy == 0 ? 180 : (int)Math.Clamp(confirmBy - Environment.TickCount64, 0, 180);
-                    if (_stop.WaitOne(coalesce)) break;
+                    if (_observeOnly) coalesce = (int)Math.Clamp(_observeUntil - Environment.TickCount64, 0, coalesce);
+                    if (_stop.WaitOne(coalesce) || Stopped) break;
                     _wake.WaitOne(0);
                 }
 
@@ -132,7 +143,8 @@ internal sealed class ScopedDictation : IDisposable
                 {
                     long checkedFocus = FocusEpoch;
                     AppWindow? next = Native.VerifiedForeground();
-                    if (next != window || checkedFocus != focus) Clear();
+                    bool foregroundEvent = checkedFocus != focus;
+                    if (next != window || foregroundEvent) Clear();
                     focus = checkedFocus;
                     if (next is not { } current)
                     {
@@ -150,9 +162,16 @@ internal sealed class ScopedDictation : IDisposable
 
                     if (root is null)
                     {
+                        DiagnosticReadGuard? setupGuard = _observeOnly
+                            ? NewDiagnosticGuard(current, checkedFocus, EventEpoch) : null;
+                        setupGuard?.Check();
                         automation = new UIA3Automation();
+                        setupGuard?.Check();
                         root = automation.FromHandle(current.Handle);
-                        if (root.Properties.ProcessId.ValueOrDefault != current.Pid || !Current(current, checkedFocus))
+                        setupGuard?.Check();
+                        var rootPid = root.Properties.ProcessId.ValueOrDefault;
+                        setupGuard?.Check();
+                        if (rootPid != current.Pid || !Current(current, checkedFocus))
                         {
                             Clear();
                             Status("미지원 · 대상 창을 확인하지 못했습니다.");
@@ -160,41 +179,73 @@ internal sealed class ScopedDictation : IDisposable
                         }
                         window = current;
                         long subscription = Interlocked.Increment(ref subscriptionGeneration);
+                        DiagnosticSignals? signals = _observeOnly ? new DiagnosticSignals() : null;
+                        diagnosticSignals = signals;
+                        if (foregroundEvent) signals?.Mark(DiagnosticEvents.Foreground);
+                        setupGuard?.Check();
                         structure = root.RegisterStructureChangedEvent(TreeScope.Descendants, (_, _, _) =>
                         {
-                            if (Volatile.Read(ref subscriptionGeneration) == subscription) SignalChange();
+                            if (Volatile.Read(ref subscriptionGeneration) == subscription)
+                            {
+                                signals?.Mark(DiagnosticEvents.Structure);
+                                SignalChange();
+                            }
                         });
+                        setupGuard?.Check();
                         // The changed value is never inspected, retained or logged.
                         properties = root.RegisterPropertyChangedEvent(TreeScope.Descendants, (_, _, _) =>
                         {
-                            if (Volatile.Read(ref subscriptionGeneration) == subscription) SignalChange();
+                            if (Volatile.Read(ref subscriptionGeneration) == subscription)
+                            {
+                                signals?.Mark(DiagnosticEvents.Property);
+                                SignalChange();
+                            }
                         }, root.Automation.PropertyLibrary.Element.Name, root.Automation.PropertyLibrary.Element.IsEnabled,
                             root.Automation.PropertyLibrary.Toggle.ToggleState);
+                        setupGuard?.Check();
+                    }
+
+                    if (_observeOnly)
+                    {
+                        long readEpoch = EventEpoch;
+                        DiagnosticEvents events = diagnosticSignals?.Take() ?? DiagnosticEvents.None;
+                        var guard = NewDiagnosticGuard(current, checkedFocus, readEpoch);
+                        try
+                        {
+                            DiagnosticSnapshot evidence = ReadDiagnostic(root, guard);
+                            // The complete snapshot has been bracketed by the same
+                            // focus/event/deadline guard. Never report an invalid sample.
+                            guard.Check();
+                            var staged = diagnostic.Fork();
+                            string? report = staged.Observe(BuildVersion(current), evidence, events);
+                            guard.Check();
+                            if (Stopped) break;
+                            if (checkedFocus != FocusEpoch || readEpoch != EventEpoch)
+                            {
+                                diagnostic.BreakContinuity();
+                                if (checkedFocus != FocusEpoch) Clear();
+                                continue;
+                            }
+                            diagnostic = staged;
+                            if (report is not null) _evidence($"패키지 {Native.VerifiedPackageFamily}\n{report}");
+                            Status(evidence.State == DiagnosticState.Unknown
+                                ? $"관찰 · {build} · 받아쓰기 상태 미확인 (기능 부재를 뜻하지 않음)"
+                                : "관찰 중 · 아래는 읽기 전용 상태 전이 후보입니다.");
+                        }
+                        catch (DiagnosticReadAbortedException)
+                        {
+                            // In-flight provider call returned after invalidation.
+                            // No more sampling or evidence from that generation.
+                            if (Stopped) break;
+                            diagnostic.BreakContinuity();
+                            if (checkedFocus != FocusEpoch || readEpoch == EventEpoch) Clear();
+                            else diagnosticSignals?.Mark(events);
+                        }
+                        continue;
                     }
 
                     Observation? snapshot = Probe(root, profile);
                     if (!Current(current, checkedFocus)) { Clear(); continue; }
-                    if (_observeOnly)
-                    {
-                        string? evidence = snapshot switch
-                        {
-                            { Recording: false } => $"{build} · 시작 버튼 후보",
-                            { Recording: true } reading =>
-                                $"{build} · {(reading.Presentation == TextPresentation.Visible ? "글 표시 후보" : "글 숨김 후보")} · {reading.Pattern} (호환성 미검증)",
-                            _ => null
-                        };
-                        if (evidence is not null)
-                        {
-                            if (evidence != lastEvidence && !Stopped)
-                            {
-                                lastEvidence = evidence;
-                                _evidence(evidence);
-                            }
-                            Status("관찰 중 · 아래는 마지막으로 확인한 후보입니다.");
-                        }
-                        else Status($"관찰 · {build} · 받아쓰기 상태를 확인하지 못했습니다.");
-                        continue;
-                    }
                     if (snapshot is not { } found)
                     {
                         session.Reset();
@@ -261,6 +312,13 @@ internal sealed class ScopedDictation : IDisposable
                         Status("표시 실행 미확인 · 같은 녹음에서 다시 누르지 않습니다.");
                     }
                 }
+                catch (DiagnosticReadAbortedException) when (_observeOnly)
+                {
+                    // A setup call can also return after stop/focus/epoch change.
+                    // Handles were assigned before checking, so cleanup can release them.
+                    Clear();
+                    if (Stopped) break;
+                }
                 catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
                 {
                     Clear();
@@ -280,10 +338,176 @@ internal sealed class ScopedDictation : IDisposable
     private bool Current(AppWindow window, long focus) =>
         !Stopped && focus == FocusEpoch && Native.VerifiedForeground() == window && focus == FocusEpoch && !Stopped;
 
-    private static string BuildLabel(AppWindow current)
+    private DiagnosticReadGuard NewDiagnosticGuard(AppWindow window, long focus, long epoch) =>
+        new(() => !Stopped && focus == FocusEpoch && epoch == EventEpoch &&
+            Current(window, focus) && epoch == EventEpoch && !Stopped);
+
+    private static Version? BuildVersion(AppWindow current)
     {
         var fields = current.Package.Split('_');
-        return fields.Length >= 2 && Version.TryParse(fields[1], out Version? version) ? $"앱 빌드 {version}" : "앱 빌드 미확인";
+        return fields.Length >= 2 && Version.TryParse(fields[1], out Version? version) ? version : null;
+    }
+
+    private static string BuildLabel(AppWindow current) =>
+        BuildVersion(current) is { } version ? $"앱 빌드 {version}" : "앱 빌드 미확인";
+
+    // Dedicated observation path: only exact, static dictation button names
+    // already in the diagnostic allowlist, and bounded parent metadata. No
+    // arbitrary tree dump, text/value reads, actions or provider name output.
+    private static DiagnosticSnapshot ReadDiagnostic(AutomationElement root, DiagnosticReadGuard guard)
+    {
+        ProbeNames names = DiagnosticNames;
+        guard.Check();
+        var factory = root.Automation.ConditionFactory;
+        var known = names.Start.Concat(names.Stop).Concat(names.Cancel).Concat(names.Show).Concat(names.Hide)
+            .ToHashSet(StringComparer.Ordinal);
+        var condition = new OrCondition(known.Select(s => guard.Read(() => (ConditionBase)factory.ByName(s))).ToArray());
+        var button = guard.Read(() => factory.ByControlType(ControlType.Button));
+        var matches = guard.Read(() => root.FindAllDescendants(new AndCondition(button, condition)));
+        if (matches.Length > 12)
+            return new(DiagnosticState.Unknown, DiagnosticLocale.Unknown, DiagnosticLocale.Unknown,
+                null, null, null, null, null, null, DiagnosticPattern.Unknown, false, null, null, true);
+        var candidates = matches.Where(element => DiagnosticActive(element, guard))
+            .Select(element => (Element: element, Name: guard.Read(() => element.Properties.Name.ValueOrDefault) ?? ""))
+            .Where(b => known.Contains(b.Name)).ToArray();
+        var starts = candidates.Where(b => names.Start.Contains(b.Name, StringComparer.Ordinal)).ToArray();
+        var stops = candidates.Where(b => names.Stop.Contains(b.Name, StringComparer.Ordinal)).ToArray();
+        var cancels = candidates.Where(b => names.Cancel.Contains(b.Name, StringComparer.Ordinal)).ToArray();
+        var presentations = candidates.Where(b => names.Show.Contains(b.Name, StringComparer.Ordinal) ||
+            names.Hide.Contains(b.Name, StringComparer.Ordinal)).ToArray();
+        DiagnosticLocale labels = MergeLocales(candidates.Select(b =>
+            b.Name.Any(c => c > 127) ? DiagnosticLocale.Korean : DiagnosticLocale.English));
+        DiagnosticLocale provider = MergeLocales(candidates.Select(b => ReadCulture(b.Element, guard)));
+        bool ambiguous = starts.Length > 1 || stops.Length > 1 || cancels.Length > 1 || presentations.Length > 1;
+        AutomationElement? start = starts.Length == 1 ? starts[0].Element : null;
+        AutomationElement? stop = stops.Length == 1 ? stops[0].Element : null;
+        AutomationElement? cancel = cancels.Length == 1 ? cancels[0].Element : null;
+        AutomationElement? presentation = presentations.Length == 1 ? presentations[0].Element : null;
+        bool idle = start is not null && stops.Length == 0 && cancels.Length == 0 && presentations.Length == 0;
+        bool recording = starts.Length == 0 && stop is not null && cancel is not null && presentation is not null;
+        AutomationElement? group = idle ? DiagnosticParent(start, guard) : recording ? DiagnosticParent(presentation, guard) : null;
+        string? groupKey = DiagnosticIdentity(group, guard);
+        string? stopKey = DiagnosticIdentity(stop, guard);
+        string? cancelKey = DiagnosticIdentity(cancel, guard);
+        bool sharedGroup = recording && groupKey is not null &&
+            groupKey == DiagnosticIdentity(DiagnosticParent(stop, guard), guard) &&
+            groupKey == DiagnosticIdentity(DiagnosticParent(cancel, guard), guard);
+        AutomationElement? composer = FindComposerCandidate(root, group, guard);
+        string? ownerKey = DiagnosticIdentity(composer, guard);
+        DiagnosticPattern pattern = DiagnosticPattern.Unknown;
+        bool recordingIdentity = stopKey is not null && cancelKey is not null && DiagnosticIdentity(presentation, guard) is not null;
+        bool visible = recording && names.Hide.Contains(presentations[0].Name, StringComparer.Ordinal);
+        if (recording && sharedGroup && recordingIdentity)
+        {
+            // Pattern discovery is read-only. Never Invoke or Toggle here.
+            var toggle = guard.Read(() => presentation!.Patterns.Toggle.TryGetPattern(out var value) ? value : null);
+            if (toggle is not null)
+            {
+                var reading = guard.Read(() =>
+                {
+                    bool available = toggle.ToggleState.TryGetValue(out var toggleState);
+                    return (Available: available, State: toggleState);
+                });
+                if (!reading.Available) pattern = DiagnosticPattern.ToggleUnknown;
+                else if (reading.State != (visible ? ToggleState.On : ToggleState.Off))
+                    pattern = DiagnosticPattern.Conflict;
+                else
+                    pattern = visible ? DiagnosticPattern.ToggleOn : DiagnosticPattern.ToggleOff;
+            }
+            else if (guard.Read(() => presentation!.Patterns.Invoke.TryGetPattern(out _)))
+                pattern = DiagnosticPattern.Invoke;
+        }
+        DiagnosticState state = DictationDiagnostic.Classify(starts.Length, stops.Length, cancels.Length, presentations.Length,
+            ownerKey is not null, groupKey is not null, sharedGroup, recordingIdentity, visible, pattern);
+        string? recordingKey = state is DiagnosticState.Hidden or DiagnosticState.Visible
+            ? $"{groupKey}|{stopKey}|{cancelKey}" : null;
+        guard.Check();
+        return new(state, provider, labels, Metadata(composer, guard), Metadata(group, guard), Metadata(start, guard),
+            Metadata(stop, guard), Metadata(cancel, guard), Metadata(presentation, guard), pattern, sharedGroup,
+            ownerKey, recordingKey, ambiguous);
+    }
+
+    private static AutomationElement? FindComposerCandidate(AutomationElement root, AutomationElement? group, DiagnosticReadGuard guard)
+    {
+        string? rootKey = DiagnosticIdentity(root, guard);
+        if (rootKey is null) return null;
+        AutomationElement? candidate = null;
+        // Only a bounded ancestor chain reaching the verified root can supply
+        // a candidate. Multiple matching ancestors reject the candidate.
+        for (int depth = 0; depth < 16 && group is not null; depth++, group = DiagnosticParent(group, guard))
+        {
+            guard.Check();
+            string? key = DiagnosticIdentity(group, guard);
+            if (key is null) return null;
+            if (key == rootKey)
+            {
+                if (candidate is null) return null;
+                // Known composer IDs and roles only, no arbitrary tree search.
+                // The owner must also be unique within the whole official window.
+                var factory = root.Automation.ConditionFactory;
+                var ids = new OrCondition(DiagnosticElement.ComposerIdentifiers.Select(id =>
+                    guard.Read(() => (ConditionBase)factory.ByAutomationId(id, PropertyConditionFlags.IgnoreCase))).ToArray());
+                var roles = new OrCondition(new[] { ControlType.Group, ControlType.Pane, ControlType.Custom, ControlType.Document }
+                    .Select(role => guard.Read(() => (ConditionBase)factory.ByControlType(role))).ToArray());
+                var owners = guard.Read(() => root.FindAllDescendants(new AndCondition(ids, roles)));
+                if (owners.Length != 1) return null;
+                string? candidateKey = DiagnosticIdentity(candidate, guard);
+                bool same = candidateKey is not null && candidateKey == DiagnosticIdentity(owners[0], guard);
+                return DictationDiagnostic.UniqueOwnedComposer(owners.Length, same) ? candidate : null;
+            }
+            if (depth < 6 && Metadata(group, guard) is { } metadata &&
+                DiagnosticElement.IsComposerCandidate(metadata) && DiagnosticActive(group, guard))
+            {
+                if (candidate is not null) return null;
+                candidate = group;
+            }
+        }
+        return null;
+    }
+
+    private static AutomationElement? DiagnosticParent(AutomationElement? element, DiagnosticReadGuard guard) =>
+        element is null ? null : guard.Read(() => element.Parent);
+
+    private static string? DiagnosticIdentity(AutomationElement? element, DiagnosticReadGuard guard) =>
+        element is not null && guard.Read(() => element.Properties.RuntimeId.ValueOrDefault) is { Length: > 0 } id
+            ? string.Join(",", id) : null;
+
+    private static bool DiagnosticActive(AutomationElement element, DiagnosticReadGuard guard) =>
+        guard.Read(() => element.Properties.IsEnabled.TryGetValue(out bool enabled) && enabled) &&
+        guard.Read(() => element.Properties.IsOffscreen.TryGetValue(out bool offscreen) && !offscreen);
+
+    private static DiagnosticElement? Metadata(AutomationElement? element, DiagnosticReadGuard guard)
+    {
+        if (element is null) return null;
+        DiagnosticRole role = guard.Read(() => element.Properties.ControlType.ValueOrDefault) switch
+        {
+            ControlType.Button => DiagnosticRole.Button,
+            ControlType.Group => DiagnosticRole.Group,
+            ControlType.Pane => DiagnosticRole.Pane,
+            ControlType.Custom => DiagnosticRole.Custom,
+            ControlType.ToolBar => DiagnosticRole.ToolBar,
+            ControlType.Document => DiagnosticRole.Document,
+            ControlType.Edit => DiagnosticRole.Edit,
+            _ => DiagnosticRole.Unknown
+        };
+        return new(role, DiagnosticElement.AllowedId(guard.Read(() => element.Properties.AutomationId.ValueOrDefault)));
+    }
+
+    private static DiagnosticLocale ReadCulture(AutomationElement element, DiagnosticReadGuard guard)
+    {
+        var culture = guard.Read(() => element.Properties.Culture.TryGetValue(out var value) ? value : null);
+        return culture?.TwoLetterISOLanguageName switch
+        {
+            "ko" => DiagnosticLocale.Korean,
+            "en" => DiagnosticLocale.English,
+            _ => DiagnosticLocale.Unknown
+        };
+    }
+
+    private static DiagnosticLocale MergeLocales(IEnumerable<DiagnosticLocale> locales)
+    {
+        DiagnosticLocale[] known = locales.Where(x => x != DiagnosticLocale.Unknown).Distinct().ToArray();
+        return known.Length switch { 0 => DiagnosticLocale.Unknown, 1 => known[0], _ => DiagnosticLocale.Mixed };
     }
 
     private static Observation? Probe(AutomationElement root, VerifiedProfile? profile)
@@ -366,6 +590,13 @@ internal sealed class ScopedDictation : IDisposable
         Native.UnhookWinEvent(_foregroundHook);
         try { _stop.Set(); } catch (ObjectDisposedException) { }
         // The UI thread never waits on a provider's cross-process COM call.
+    }
+
+    private sealed class DiagnosticSignals
+    {
+        private int _bits;
+        internal void Mark(DiagnosticEvents kind) => Interlocked.Or(ref _bits, (int)kind);
+        internal DiagnosticEvents Take() => (DiagnosticEvents)Interlocked.Exchange(ref _bits, 0);
     }
 
     private enum Activation { Toggle, Invoke }

@@ -57,7 +57,7 @@ test("Dots navigation routes only supported gestures to the correct single tab",
         : {contentType:"text/html",body:fixture});
     });
     const page = await context.newPage();
-    const started = page.waitForEvent("console",{predicate:m=>m.text().includes("[ChatGPT Tweaks] v0.11 started"),timeout:4000});
+    const started = page.waitForEvent("console",{predicate:m=>m.text().includes("[ChatGPT Tweaks] v0.12 started"),timeout:4000});
     await page.goto(site + initialPath);
     await started;
     return {context,page};

@@ -6,7 +6,7 @@ namespace GptTweaks.Windows;
 internal static class Program
 {
     internal static string Version => typeof(Program).Assembly
-        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.11";
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.12";
 
     [STAThread]
     private static void Main()

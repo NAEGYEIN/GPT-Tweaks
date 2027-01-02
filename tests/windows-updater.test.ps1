@@ -58,6 +58,8 @@ try {
     $verified = ConvertTo-VerifiedPublicRelease $fixed
     Assert-True ($verified.Version -ceq '0.11' -and $verified.Url.EndsWith('/v0.11/GPT-Tweaks-Web.zip') -and
         $verified.Sha -ceq ('a' * 64) -and $verified.Bytes -eq 123) 'Wrong fixed Web transport asset.'
+    $nextFixed = ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.12' 'GPT-Tweaks-Web.zip')
+    Assert-True ($nextFixed.Version -ceq '0.12' -and $nextFixed.Url.EndsWith('/v0.12/GPT-Tweaks-Web.zip')) '0.12 fixed Web transport asset mismatch.'
     $oldRelease = ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.10.0' 'GPT-Tweaks-v0.10.0.zip')
     Assert-True ($oldRelease.Version -ceq '0.10.0' -and $oldRelease.Url.EndsWith('/v0.10.0/GPT-Tweaks-v0.10.0.zip')) 'Legacy asset migration failed.'
     Assert-True ((ConvertTo-ExtensionVersion '0.11') -eq (ConvertTo-ExtensionVersion '0.11.0')) 'Equivalent versions do not compare equally.'
@@ -135,6 +137,32 @@ try {
         Where-Object { (Read-BackupRecord $first $_.FullName).Version -ceq '0.11' })
     Assert-True ($latestSaved.Count -eq 1) 'Two-part backup version was not preserved.'
     Write-Host 'PASS same-version hash-based repair and two-part backup ledgers'
+
+    # A 0.11 installation already has exactly the same managed paths. Its
+    # existing updater must advance to 0.12 without relocation or new files.
+    $nextSource = Join-Path $root 'next-zip-input'
+    $nextZip = Join-Path $root 'next.zip'
+    $nextStage = Join-Path $root 'next-stage'
+    Initialize-Fixture $nextSource '0.12' 'next'
+    New-Item -ItemType Directory -Path $nextStage | Out-Null
+    [IO.Compression.ZipFile]::CreateFromDirectory($nextSource, $nextZip)
+    $next = Initialize-VerifiedStage $nextZip $nextStage (Get-LocalReleaseFixture $nextZip '0.12')
+    $from011 = New-TargetFixture 'forward-012' '0.11'
+    $from011OldHashes = Get-FixtureHashes $from011
+    $from011Sidecar = Join-Path $from011 'local-settings.json'
+    Set-Content -LiteralPath $from011Sidecar -Value 'preserve user sidecar'
+    $from011SidecarHash = Get-Sha256 $from011Sidecar
+    Assert-True ((Complete-OrRecoverPublicUpdate $from011 $nextStage $next) -eq 'Updated') '0.11 to 0.12 update failed.'
+    Assert-True (Test-InstalledFiles $from011 $next.Hashes) '0.12 installed integrity mismatch.'
+    Assert-True ((Get-Sha256 $from011Sidecar) -eq $from011SidecarHash) '0.12 changed unmanaged sidecar.'
+    Assert-True ((Complete-OrRecoverPublicUpdate $from011 $nextStage $next) -eq 'Current') '0.12 same version no-op failed.'
+    $nextBackup = @(Get-ChildItem -Directory (Split-Path -Parent $from011) -Filter 'chatgpt-tweaks-backup-public-*')
+    Assert-True ($nextBackup.Count -eq 1 -and (Read-BackupRecord $from011 $nextBackup[0].FullName).Version -ceq '0.11' -and
+        (Test-InstalledFiles $nextBackup[0].FullName $from011OldHashes)) '0.12 did not retain the 0.11 backup.'
+    $from010 = New-TargetFixture 'legacy-forward-012' '0.10.0'
+    Assert-True ((Complete-OrRecoverPublicUpdate $from010 $nextStage $next) -eq 'Updated') '0.10 to 0.12 update failed.'
+    Assert-True (Test-InstalledFiles $from010 $next.Hashes) 'Legacy folder 0.12 integrity mismatch.'
+    Write-Host 'PASS fixed asset 0.11 and legacy folder to 0.12 update, verified backup and no-op'
 
     $key = New-TargetFixture 'key' '0.9.0' 'different-key'
     Assert-Throws { Complete-OrRecoverPublicUpdate $key $stage $new } 'manifest key mismatch'

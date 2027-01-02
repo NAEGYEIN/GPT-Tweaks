@@ -26,6 +26,7 @@ for (const [label, script] of [["TWEAKS", tweaksScript], ["CONTENT", contentScri
 if (tweaksScript.run_at !== "document_start") errors.push("Tweaks content script must run at document_start");
 if (contentScript.run_at !== "document_idle") errors.push("Image content script must run at document_idle");
 
+if (JSON.stringify(manifest.background) !== JSON.stringify({service_worker:"popup/popup.js"})) errors.push("maintenance worker must reuse the existing popup script");
 if (manifest.permissions && manifest.permissions.length) errors.push("extension must not request optional Chrome permissions");
 if (JSON.stringify(manifest.host_permissions) !== JSON.stringify(["https://chatgpt.com/*"])) errors.push("host_permissions must be limited to chatgpt.com");
 

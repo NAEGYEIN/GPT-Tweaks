@@ -661,9 +661,13 @@ test("reload safety protects pending text, files and generating responses withou
   const storage = makeStorage(), files = [{files:[]}];
   let processing = false, draftChip = false;
   const root = {querySelector:() => draftChip ? {} : null};
-  const editors = [{value:"",closest:() => root}];
+  const editors = [{value:"",closest:selector => selector === "form" ? root : null}];
   const document = {
-    querySelectorAll(selector) {return selector.startsWith("textarea") ? editors : files;},
+    querySelectorAll(selector) {
+      if (selector.startsWith("textarea")) return editors;
+      if (selector === 'input[type="file"]') return files;
+      return [];
+    },
     querySelector(selector) {return processing || selector.includes("attachment") ? {} : null;}
   };
   const runtime = openRuntime(storage,{document});

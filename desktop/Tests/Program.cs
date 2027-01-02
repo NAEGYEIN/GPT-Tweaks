@@ -228,6 +228,238 @@ await Run("already-visible transcript suppresses reshows for the recording", () 
     return Task.CompletedTask;
 });
 
+var candidateIdle = new DiagnosticSnapshot(DiagnosticState.Idle, DiagnosticLocale.Korean, DiagnosticLocale.Korean,
+    new(DiagnosticRole.Group, "chat-composer"), new(DiagnosticRole.Group, "idle-group"),
+    new(DiagnosticRole.Button, "start-dictation"), null, null, null, DiagnosticPattern.Unknown,
+    false, "opaque-composer-runtime-key", null, false);
+var candidateHidden = candidateIdle with
+{
+    State = DiagnosticState.Hidden, Group = new(DiagnosticRole.Group, "recording-group"),
+    Start = null, Stop = new(DiagnosticRole.Button, "stop-dictation"), Cancel = new(DiagnosticRole.Button, "cancel-dictation"),
+    Presentation = new(DiagnosticRole.Button, "show-transcript"), Pattern = DiagnosticPattern.ToggleOff,
+    SharedGroup = true, RecordingKey = "opaque-recording-runtime-key"
+};
+var candidateVisible = candidateHidden with
+{
+    State = DiagnosticState.Visible, Pattern = DiagnosticPattern.ToggleOn,
+    Presentation = new(DiagnosticRole.Button, "hide-transcript")
+};
+var observedBuild = new Version(1, 2, 3, 4);
+
+await Run("diagnostic classifies only unique, owned controls and compatible presentation states", () =>
+{
+    Require(DictationDiagnostic.Classify(1, 0, 0, 0, true, true, false, false, false, DiagnosticPattern.Unknown) == DiagnosticState.Idle);
+    Require(DictationDiagnostic.Classify(1, 0, 0, 0, true, false, false, false, false, DiagnosticPattern.Unknown) == DiagnosticState.Unknown);
+    Require(DictationDiagnostic.Classify(0, 1, 1, 1, true, true, true, true, false, DiagnosticPattern.ToggleOff) == DiagnosticState.Hidden);
+    Require(DictationDiagnostic.Classify(0, 1, 1, 1, true, true, true, true, true, DiagnosticPattern.ToggleOn) == DiagnosticState.Visible);
+    Require(DictationDiagnostic.Classify(0, 1, 1, 1, true, true, true, true, true, DiagnosticPattern.Invoke) == DiagnosticState.Visible);
+    foreach (var (startCount, stopCount, cancelCount, presentationCount) in new[]
+        { (1, 1, 1, 1), (0, 2, 1, 1), (0, 1, 0, 1), (0, 1, 1, 2), (0, 0, 0, 0) })
+        Require(DictationDiagnostic.Classify(startCount, stopCount, cancelCount, presentationCount,
+            true, true, true, true, false, DiagnosticPattern.ToggleOff) == DiagnosticState.Unknown);
+    foreach (var (group, shared, identity) in new[] { (false, true, true), (true, false, true), (true, true, false) })
+        Require(DictationDiagnostic.Classify(0, 1, 1, 1, true, group, shared, identity, false, DiagnosticPattern.Invoke) == DiagnosticState.Unknown);
+    foreach (var pattern in new[] { DiagnosticPattern.Unknown, DiagnosticPattern.Conflict, DiagnosticPattern.ToggleUnknown, DiagnosticPattern.ToggleOn })
+        Require(DictationDiagnostic.Classify(0, 1, 1, 1, true, true, true, true, false, pattern) == DiagnosticState.Unknown);
+    foreach (int owners in new[] { 0, 2 })
+    {
+        bool unique = DictationDiagnostic.UniqueOwnedComposer(owners, true);
+        Require(!unique);
+        Require(DictationDiagnostic.Classify(1, 0, 0, 0, unique, true, false, false, false, DiagnosticPattern.Unknown) == DiagnosticState.Unknown);
+        Require(DictationDiagnostic.Classify(0, 1, 1, 1, unique, true, true, true, false, DiagnosticPattern.ToggleOff) == DiagnosticState.Unknown);
+    }
+    Require(!DictationDiagnostic.UniqueOwnedComposer(1, false));
+    Require(DictationDiagnostic.UniqueOwnedComposer(1, true));
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic guard aborts after an in-flight provider call returns past cancellation, without any later query or report", async () =>
+{
+    using var entered = new ManualResetEventSlim(false);
+    using var release = new ManualResetEventSlim(false);
+    int canceled = 0, reads = 0, reports = 0;
+    var guard = new DiagnosticReadGuard(() => Volatile.Read(ref canceled) == 0);
+    Task pending = Task.Run(() =>
+    {
+        try
+        {
+            guard.Read(() =>
+            {
+                Interlocked.Increment(ref reads);
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                return "provider result";
+            });
+            guard.Read(() => Interlocked.Increment(ref reads));
+            Interlocked.Increment(ref reports);
+            throw new InvalidOperationException("expected invalid sample");
+        }
+        catch (DiagnosticReadAbortedException) { }
+    });
+    try
+    {
+        Require(entered.Wait(TimeSpan.FromSeconds(5)), "provider was never entered");
+        Volatile.Write(ref canceled, 1);
+        Require(!pending.IsCompleted, "an in-flight provider call must not be assumed canceled");
+    }
+    finally { release.Set(); }
+    await pending.WaitAsync(TimeSpan.FromSeconds(5));
+    Require(reads == 1 && reports == 0);
+    // Returning to a nominally valid environment cannot revive the old sample.
+    Volatile.Write(ref canceled, 0);
+    await Reject<DiagnosticReadAbortedException>(() => { guard.Read(() => Interlocked.Increment(ref reads)); return Task.CompletedTask; });
+    Require(reads == 1 && reports == 0);
+});
+
+await Run("diagnostic guard refuses stale deadline, focus, foreground identity and event epochs before and after each read", async () =>
+{
+    foreach (string invalid in new[] { "deadline", "focus", "foreground", "epoch" })
+    foreach (bool invalidateDuringRead in new[] { false, true })
+    {
+        bool timeValid = true, focusValid = true, foregroundValid = true, epochValid = true;
+        int reads = 0, reports = 0;
+        var guard = new DiagnosticReadGuard(() => timeValid && focusValid && foregroundValid && epochValid);
+        void Invalidate()
+        {
+            switch (invalid)
+            {
+                case "deadline": timeValid = false; break;
+                case "focus": focusValid = false; break;
+                case "foreground": foregroundValid = false; break;
+                case "epoch": epochValid = false; break;
+            }
+        }
+        if (!invalidateDuringRead) Invalidate();
+        await Reject<DiagnosticReadAbortedException>(() =>
+        {
+            guard.Read(() => { reads++; Invalidate(); return 1; });
+            guard.Read(() => ++reads);
+            reports++;
+            return Task.CompletedTask;
+        });
+        Require(reads == (invalidateDuringRead ? 1 : 0) && reports == 0, invalid);
+    }
+    var healthy = new DiagnosticReadGuard(() => true);
+    Require(healthy.Read(() => 42) == 42);
+});
+
+await Run("discarded staged diagnostic evidence does not persist or change accepted transition history", () =>
+{
+    var journal = new DictationDiagnostic();
+    journal.Observe(observedBuild, candidateIdle, DiagnosticEvents.Structure);
+    var staged = journal.Fork();
+    staged.Observe(observedBuild, candidateHidden, DiagnosticEvents.Property);
+    // A provider epoch change before commit discards the staged candidate.
+    journal.BreakContinuity();
+    string actual = journal.Observe(observedBuild, candidateVisible, DiagnosticEvents.Property)!;
+    Require(!actual.Contains("Hidden") && actual.Contains("전이 미확인"));
+    Require(!actual.Contains("Hidden→Visible 후보"));
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic journal fail-closes optimistic snapshots that lack a unique identified composer", () =>
+{
+    foreach (var snapshot in new[] {
+        candidateHidden with { OwnerKey = null },
+        candidateHidden with { Composer = null },
+        candidateHidden with { Composer = new(DiagnosticRole.Group, "unknown-root") }
+    })
+    {
+        string report = new DictationDiagnostic().Observe(observedBuild, snapshot, DiagnosticEvents.Property)!;
+        Require(report.Contains(" · Unknown") && report.Contains("전이 미확인") && !report.Contains(" · Hidden"));
+    }
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic renders only allowlisted static identifiers, roles, language and opaque generations", () =>
+{
+    var journal = new DictationDiagnostic();
+    var unsafeSnapshot = candidateHidden with
+    {
+        Group = new(DiagnosticRole.Group, "private-draft-123"),
+        Start = new(DiagnosticRole.Button, "C:\\private\\memo.txt"),
+        Stop = new(DiagnosticRole.Button, "stop-dictation\nsecret")
+    };
+    string result = journal.Observe(observedBuild, unsafeSnapshot, DiagnosticEvents.Property)!;
+    Require(result.Contains("앱 빌드 1.2.3.4") && result.Contains("Korean") && result.Contains("ToggleOff"));
+    Require(result.Contains("chat-composer") && result.Contains("show-transcript") && result.Contains("ID 미확인"));
+    Require(result.Contains("지원 미확인") && result.Contains("화면 종류 미확인"));
+    foreach (string secret in new[] { "private-draft", "memo.txt", "secret", "opaque-composer-runtime-key", "opaque-recording-runtime-key" })
+        Require(!result.Contains(secret), "diagnostic leaked a provider or runtime identifier");
+    Require(DiagnosticElement.AllowedId("show-transcript") == "show-transcript");
+    Require(DiagnosticElement.AllowedId("show-transcript ") is null);
+    Require(DiagnosticElement.IsComposerCandidate(new(DiagnosticRole.Group, "chat-composer")));
+    Require(!DiagnosticElement.IsComposerCandidate(new(DiagnosticRole.Button, "chat-composer")));
+    Require(!DiagnosticElement.IsComposerCandidate(new(DiagnosticRole.Group, "chat-composer-user123")));
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic retains idle, hidden, visible, manual hide and separate recording candidates", () =>
+{
+    var journal = new DictationDiagnostic();
+    string Latest(string value) => value.Split("\n\n")[0];
+    Require(!journal.Observe(observedBuild, candidateIdle, DiagnosticEvents.Structure)!.Contains("Idle→녹음 후보"));
+    string began = journal.Observe(observedBuild, candidateHidden, DiagnosticEvents.Structure)!;
+    Require(Latest(began).Contains("Idle→녹음 후보") && Latest(began).Contains("녹음 후보 1"));
+    string shown = journal.Observe(observedBuild, candidateVisible, DiagnosticEvents.Property)!;
+    Require(Latest(shown).Contains("Hidden→Visible 후보") && Latest(shown).Contains("녹음 후보 1"));
+    Require(journal.Observe(observedBuild, candidateVisible, DiagnosticEvents.Property) is null, "duplicate evidence");
+    string hiddenAgain = journal.Observe(observedBuild, candidateHidden, DiagnosticEvents.Property)!;
+    Require(Latest(hiddenAgain).Contains("Visible→Hidden 후보"));
+    Require(Latest(journal.Observe(observedBuild, candidateIdle, DiagnosticEvents.Structure)!).Contains("녹음→Idle 후보"));
+    string next = journal.Observe(observedBuild, candidateHidden, DiagnosticEvents.Structure)!;
+    Require(Latest(next).Contains("Idle→녹음 후보") && Latest(next).Contains("녹음 후보 2"));
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic never bridges an unverified observation, changed owner, recording or foreground scope", () =>
+{
+    foreach (var breakKind in new[] { "ambiguous", "conflict", "scope", "owner", "recording", "unstable", "missing-owner" })
+    {
+        var journal = new DictationDiagnostic();
+        journal.Observe(observedBuild, candidateIdle, DiagnosticEvents.Structure);
+        journal.Observe(observedBuild, candidateHidden, DiagnosticEvents.Property);
+        var next = candidateVisible;
+        switch (breakKind)
+        {
+            case "ambiguous":
+                journal.Observe(observedBuild, candidateHidden with { Ambiguous = true }, DiagnosticEvents.Property);
+                break;
+            case "conflict":
+                journal.Observe(observedBuild, candidateHidden with { Pattern = DiagnosticPattern.Conflict }, DiagnosticEvents.Property);
+                break;
+            case "scope": journal.BreakScope(); break;
+            case "owner": next = next with { OwnerKey = "different" }; break;
+            case "recording": next = next with { RecordingKey = "different" }; break;
+            case "unstable": journal.BreakContinuity(); break;
+            case "missing-owner": next = next with { OwnerKey = null }; break;
+        }
+        string latest = journal.Observe(observedBuild, next, DiagnosticEvents.Property)!.Split("\n\n")[0];
+        Require(latest.Contains("전이 미확인"), "misclassified transition after " + breakKind);
+        Require(!latest.Contains("Hidden→Visible 후보"), "bridged invalid observation");
+    }
+    return Task.CompletedTask;
+});
+
+await Run("diagnostic history is bounded, starts fresh in a new observation and never asserts support", () =>
+{
+    var journal = new DictationDiagnostic();
+    string? last = null;
+    for (int i = 1; i <= 20; i++)
+    {
+        journal.BreakScope();
+        last = journal.Observe(observedBuild, candidateIdle, DiagnosticEvents.Foreground);
+    }
+    Require(last is not null);
+    Require(last!.Split("\n\n").Length == DictationDiagnostic.Capacity);
+    Require(last.Contains("창 20 ·") && !last.Contains("창 1 ·"));
+    Require(last.Contains("지원 미확인"));
+    var fresh = new DictationDiagnostic().Observe(null, default, DiagnosticEvents.None)!;
+    Require(fresh.Contains("창 1 ·") && fresh.Contains("앱 빌드 미확인") && fresh.Contains("Unknown"));
+    Require(!fresh.Contains("chat-composer") && !fresh.Contains("창 20 ·"));
+    return Task.CompletedTask;
+});
+
 Console.WriteLine($"{passed} checks passed.");
 
 async Task Run(string name, Func<Task> test)

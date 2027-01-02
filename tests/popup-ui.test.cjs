@@ -19,7 +19,10 @@ test("popup renders a compact consistent UI with only 1000/2500/5000 TXT choices
       let splitLongImageZip=false;
       let dictationTextDefault=false;
       window.chrome={
-        runtime:{getManifest:()=>({version:"0.7.6"})},
+        runtime:{getManifest:()=>({version:"0.7.6"}),sendMessage:async message=>{
+          if (message.app==="chatgpt-tweaks" && message.type==="reload-all-status") return {ok:true,job:{phase:"idle"}};
+          throw Error("Unexpected worker message in popup layout fixture");
+        }},
         tabs:{query:async()=>[{id:1}],sendMessage:async(_id,message)=>{
           if(message.type==="patch-settings"){
             if (Object.hasOwn(message.patch,"pasteTextThreshold")) value=message.patch.pasteTextThreshold;
@@ -35,12 +38,20 @@ test("popup renders a compact consistent UI with only 1000/2500/5000 TXT choices
     assert.equal(await page.locator("#version").textContent(),"v0.7.6");
     const layout=await page.evaluate(()=>({
       options:[...document.querySelectorAll("#pasteTextThreshold option")].filter(o=>!o.hidden&&getComputedStyle(o).display!=="none").map(o=>o.value),
-      checks:[...document.querySelectorAll(".toggle-row input")].map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height]}),
+      checks:[...document.querySelectorAll(".toggle-row input")].map(n=>{const r=n.getBoundingClientRect();return [n.id,r.width,r.height]}),
       width:document.documentElement.scrollWidth
     }));
     assert.deepEqual(layout.options,["1000","2500","5000"]);
     assert.equal(await page.locator("#pasteTextThreshold option").count(),3);
-    assert.deepEqual(layout.checks,[[18,18],[18,18],[18,18],[18,18],[18,18],[18,18],[18,18],[18,18]]);
+    // The two explicit experimental attachment toggles already existed in 0.11.
+    // Verify all exact IDs and dimensions rather than only checking the count.
+    assert.deepEqual(layout.checks,[
+      ["newChatInstant",18,18],["dictationTextDefault",18,18],
+      ["screenOptimization",18,18],["dotsAutoSummary",18,18],
+      ["dotsCollapseCompleted",18,18],["newChatLink",18,18],["menuLinks",18,18],
+      ["experimentalChatAttachments",18,18],["experimentalDotsAttachments",18,18],
+      ["splitLongImageZip",18,18]
+    ]);
     assert.equal(layout.width,340);
     assert.equal(await page.locator("#pasteTextThreshold").inputValue(),"1000");
     assert.equal(await page.locator("#splitLongImageZip").isChecked(),false);

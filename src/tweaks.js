@@ -26,7 +26,7 @@ SOFTWARE.
 */
 
   const APP = 'cgpui';
-  const VERSION = '0.11';
+  const VERSION = '0.12';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -2774,6 +2774,9 @@ SOFTWARE.
       syncProjectChatButtons();
       syncOverlayPositions();
     }, true);
+    addEventListener('popstate', revokeReloadLease);
+    addEventListener('pagehide', revokeReloadLease);
+    window.navigation?.addEventListener('currententrychange', revokeReloadLease);
     addEventListener('popstate', () => { refreshSurface(); ensureComposerControls(); scheduleOverlay(); refreshScopedMutationRoots(); syncScreenOptimization(); });
     // Project landing may reuse the current page shell across pushState navigation.
     window.navigation?.addEventListener('currententrychange', event => {
@@ -2896,34 +2899,96 @@ SOFTWARE.
     };
   }
 
-  function reloadSafetySnapshot() {
-    if (globalThis.__cgpuiAttachmentBusy?.() || dictationAttempt) return {ok:true,status:'busy'};
+  // The worker receives statuses only. A clear snapshot is never a permission
+  // to reload another document: prepare/commit below binds this exact owner.
+  function inspectReloadSafety() {
+    const status = (value, context = null) => ({status:value, context});
+    if (globalThis.__cgpuiAttachmentBusy?.() || dictationAttempt) return status('busy');
     const editors = [...document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]')];
     // Historical attachments and status controls must not block a refresh.
     // Inspect only bounded native composer containers, including main/reply.
-    const roots = new Set(editors.map(editor => editor.closest?.(
-      'form,.composer-wrap,.conversation-footer,[data-testid*="composer" i],[data-type*="composer" i],#thread-bottom-container,#thread-bottom'
+    const roots = new Set(editors.map(editor => editor.closest?.('form') || editor.closest?.(
+      '.composer-wrap,.conversation-footer,[data-testid*="composer" i],[data-type*="composer" i],#thread-bottom-container,#thread-bottom'
     )).filter(Boolean));
     const dictation = [...new Set([...roots].flatMap(root => dictationGroups(root)))];
-    if (dictation.length === 1 && dictationRecordingIndicators(dictation[0]).length === 1)
-      return {ok:true,status:'busy'};
-    // An unresolved recorder cannot attest that reload is safe. Do not read
-    // transcript contents, even if the app renders them in an editor element.
-    const ambiguousDictation = dictation.length > 0 || [...roots].some(root =>
+    if (dictation.some(group => dictationRecordingIndicators(group).length > 0)) return status('busy');
+    // An unresolved recorder cannot attest that reload is safe. Never read
+    // transcription text, even when the app renders it as an editor.
+    const transcriptRegion = '[role="region"][aria-label]';
+    const transcriptRegions = [...document.querySelectorAll(transcriptRegion)].filter(node =>
+      dictationTextName.test(ariaName(node)));
+    const ambiguousDictation = dictation.length > 0 || transcriptRegions.length > 0 || [...roots].some(root =>
       [...(root.querySelectorAll?.(DICTATION_BUTTON) || [])].some(node =>
         dictationEndName.test(ariaName(node)) && canUseDictationControl(node)));
     const hasDraft = editors.some(node => !dictation.some(group => group.contains(node)) &&
+      !transcriptRegions.some(region => region.contains(node)) &&
       !node.disabled && !node.readOnly && String(node.value ?? node.textContent ?? '').replace(/[\s\u200b]/g, ''));
     const fileSelected = [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
     const generating = !!document.querySelector('[data-testid="stop-button"],[data-is-streaming="true"]');
-    if (hasDraft || fileSelected || generating) return {ok:true,status:'busy'};
+    if (hasDraft || fileSelected || generating) return status('busy');
     const surface = popupSurface();
     const context = surface === 'chat' ? {editor:composerAnchor(),root:composerControlHost()} :
       surface === 'dots' && typeof globalThis.__cgpuiOwnedComposer === 'function' ? globalThis.__cgpuiOwnedComposer() : null;
     if (context?.root) roots.add(context.root);
-    const attachment = '[data-testid*="attachment" i],[data-testid*="file-chip" i]';
-    if ([...roots].some(root => root.querySelector?.(attachment))) return {ok:true,status:'busy'};
-    return {ok:true,status:!ambiguousDictation && context?.root && editors.includes(context.editor) ? 'clear' : 'unknown'};
+    // Existing legacy veto is intentionally broader than the classifier. A
+    // actual native card or upload indicator vetoes even when the shared
+    // classifier cannot establish exact ownership/count. The empty native
+    // attachment container itself is normal; only the shared classifier
+    // may attest its structure and empty inventory.
+    const protection = '[data-testid*="attachment" i],[data-testid*="file-chip" i],'+
+      '[class~="group/composer-attachment"],'+
+      '[data-uploading="true"],[role="progressbar"],progress,[aria-busy="true"],'+
+      'button[aria-label="Stop generating" i],button[aria-label="Stop response" i],'+
+      'button[aria-label="응답 중지"],button[aria-label="생성 중지"],button[aria-label="응답 생성 중지"]';
+    if ([...roots].some(root => root.querySelector?.(protection))) return status('busy');
+    if (ambiguousDictation || !context?.root || !editors.includes(context.editor) || roots.size !== 1 ||
+        typeof globalThis.__cgpuiAttachmentSnapshot !== 'function') return status('unknown');
+    const attachments = globalThis.__cgpuiAttachmentSnapshot(context.root);
+    if (Number.isInteger(attachments?.count) && attachments.count > 0) return status('busy');
+    if (attachments?.known !== true || attachments.count !== 0) return status('unknown');
+    // Work surfaces and an unsettled transition are never maintenance targets.
+    if (surface !== 'chat' && surface !== 'dots') return status('unknown');
+    return status('clear',context);
+  }
+  function reloadSafetySnapshot() { return {ok:true,status:inspectReloadSafety().status}; }
+
+  let reloadLease = null;
+  let reloadNavigationGeneration = 0;
+  const RELOAD_LEASE_MS = 3000;
+  const validOperation = value => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
+  const revokeReloadLease = () => { reloadNavigationGeneration += 1; reloadLease = null; };
+  function reloadRouteMatches(message) {
+    return runtimeStarted && !pendingSurfaceRequest && document.readyState !== 'loading' &&
+      typeof message.expectedUrl === 'string' && message.expectedUrl === location.href &&
+      location.origin === 'https://chatgpt.com' && typeof window.navigation?.currentEntry?.key === 'string' &&
+      currentSurface === detectSurface();
+  }
+  function prepareReload(message) {
+    reloadLease = null;
+    if (!validOperation(message.operation) || !reloadRouteMatches(message)) return {ok:true,status:'unknown'};
+    const result = inspectReloadSafety();
+    if (result.status !== 'clear') return {ok:true,status:result.status};
+    const lease = crypto.randomUUID();
+    reloadLease = {lease, operation:message.operation, href:location.href, root:result.context.root,
+      editor:result.context.editor, surface:surfaceSerial, navigation:reloadNavigationGeneration,
+      entry:window.navigation.currentEntry.key, created:Date.now()};
+    return {ok:true,status:'clear',lease};
+  }
+  function commitReload(message) {
+    const lease = reloadLease;
+    if (!lease || lease.lease !== message.lease || lease.operation !== message.operation) return {ok:true,status:'unknown'};
+    // Consume once before validating; a failed or lost response cannot retry.
+    reloadLease = null;
+    if (!reloadRouteMatches(message) || lease.href !== location.href || lease.surface !== surfaceSerial ||
+        lease.navigation !== reloadNavigationGeneration || lease.entry !== window.navigation.currentEntry.key ||
+        Date.now() - lease.created > RELOAD_LEASE_MS) return {ok:true,status:'unknown'};
+    const result = inspectReloadSafety();
+    if (result.status !== 'clear') return {ok:true,status:result.status};
+    if (result.context.root !== lease.root || result.context.editor !== lease.editor) return {ok:true,status:'unknown'};
+    // Request the reload of this very document while still in the same task.
+    // The response records only the request, not network or load completion.
+    try { location.reload(); return {ok:true,status:'requested'}; }
+    catch { return {ok:false,status:'error'}; }
   }
 
   function setupExtensionBridge() {
@@ -2953,6 +3018,14 @@ SOFTWARE.
         }
         if (message.type === 'reload-safety') {
           sendResponse(reloadSafetySnapshot());
+          return;
+        }
+        if (message.type === 'reload-prepare') {
+          sendResponse(prepareReload(message));
+          return;
+        }
+        if (message.type === 'reload-commit') {
+          sendResponse(commitReload(message));
           return;
         }
         if (message.type === 'patch-settings') {

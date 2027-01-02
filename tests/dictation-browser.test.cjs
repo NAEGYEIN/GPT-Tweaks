@@ -148,7 +148,8 @@ test('dictation opt-in acts once on exact supported disclosure and does not infe
         await page.locator('[role=status]').evaluate(node=>node.setAttribute('aria-label','Unknown state'));
         assert.deepEqual(await reload(),{ok:true,status:'unknown'});
         await page.evaluate(()=>document.querySelector('#mount').replaceChildren());
-        assert.deepEqual(await reload(),{ok:true,status:'clear'});
+        // This isolated dictation fixture intentionally loads no attachment script.
+        assert.deepEqual(await reload(),{ok:true,status:'unknown'});
         assert.deepEqual(errors,[]);
       } finally {await context.close();}
     });

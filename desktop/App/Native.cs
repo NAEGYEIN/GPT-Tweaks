@@ -8,6 +8,7 @@ namespace GptTweaks.Windows;
 internal static class Native
 {
     internal const uint EventSystemForeground = 3, WineventOutOfContext = 0;
+    internal const string VerifiedPackageFamily = "OpenAI.Codex_2p2nqsd0c76g0";
 
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
@@ -51,7 +52,7 @@ internal static class Native
             var family = new StringBuilder(256);
             uint length = (uint)family.Capacity;
             if (GetPackageFamilyName(handle, ref length, family) != 0 ||
-                !family.ToString().Equals("OpenAI.Codex_2p2nqsd0c76g0", StringComparison.OrdinalIgnoreCase))
+                !family.ToString().Equals(VerifiedPackageFamily, StringComparison.OrdinalIgnoreCase))
                 return null;
             var executable = new StringBuilder(4096);
             length = (uint)executable.Capacity;

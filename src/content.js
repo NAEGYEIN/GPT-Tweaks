@@ -11,6 +11,10 @@
   var MAX_PENDING_TASKS = 8;
   var MAX_SOURCE_ENTRIES = 4096;
   var CHIP_SELECTOR = '[data-testid="attachment"],[data-testid="file-chip"],[data-testid^="file-chip-"],[data-testid="attachment-chip"],[data-testid^="attachment-chip-"],[data-testid="composer-attachment"]';
+  var HOME_ATTACHMENT_FORM = 'form[data-chatgpt-composer][data-composer-placement="home"]';
+  var HOME_ATTACHMENT_CONTAINER = 'div[data-composer-attachments][data-visible-attachments]';
+  var HOME_ATTACHMENT_CARD = 'span[class~="group/composer-attachment"]';
+  var HOME_ATTACHMENT_MARKERS = '[data-composer-attachments],[data-visible-attachments],[class~="group/composer-attachment"],.composer-attachment-surface';
   var CHATGPT_NATIVE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
   // Product heuristic for long-form webtoon originals. This is NOT claimed to be
   // ChatGPT's undocumented resize threshold.
@@ -887,7 +891,7 @@
       composer: composer,
       root: root,
       rootEpoch: composerEpochs.get(root) || 0,
-      originalChips: chipsWithin(root),
+      originalChips: classifyAttachments(root).entries.map(function (entry) { return entry.node; }),
       policyEpoch: readAttachmentSettings()?.epoch
     };
   }
@@ -946,23 +950,110 @@
     return composer;
   }
 
-  function chipsWithin(root) {
-    return Array.from(root?.querySelectorAll?.(CHIP_SELECTOR) || []).filter(function (node) {
+  function classifyAttachments(root) {
+    if (!root || !root.isConnected || typeof root.querySelectorAll !== "function") {
+      return {known:false, entries:[]};
+    }
+    var legacyNodes = Array.from(root.querySelectorAll(CHIP_SELECTOR));
+    var legacy = legacyNodes.filter(function (node) {
       return typeof node.matches === "function" && node.matches(CHIP_SELECTOR) &&
-        !node.parentElement?.closest?.(CHIP_SELECTOR) && !node.closest?.('[hidden],[aria-hidden="true"],[inert]');
+        !node.parentElement?.closest?.(CHIP_SELECTOR) && !node.closest?.(INACTIVE_EDITOR_SELECTOR);
     });
+    // The old selectors remain valid on their original surfaces. The new
+    // adapter is deliberately limited to the one observed, owned home form.
+    var markers = Array.from(root.querySelectorAll(HOME_ATTACHMENT_MARKERS)).filter(function (node) {
+      return node.matches?.(HOME_ATTACHMENT_MARKERS);
+    });
+    var home = root.matches?.(HOME_ATTACHMENT_FORM) === true;
+    var known = !markers.length;
+    var native = [];
+    if (home) {
+      var bodies = Array.from(root.querySelectorAll('[data-composer-body]'));
+      var body = bodies.length === 1 ? bodies[0] : null;
+      var containers = Array.from(root.querySelectorAll('[data-composer-attachments],[data-visible-attachments]'));
+      var editor = uniqueVisibleComposer(root);
+      known = !!body && body.closest('form') === root && !body.closest(INACTIVE_EDITOR_SELECTOR) &&
+        !!editor && body.contains(editor) && composerRoot(editor) === root &&
+        !legacyNodes.some(function (node) {
+          return node.matches(CHIP_SELECTOR) && (node.closest(INACTIVE_EDITOR_SELECTOR) || !visible(node));
+        });
+      if (known && containers.length === 1) {
+        var container = containers[0];
+        known = container.matches(HOME_ATTACHMENT_CONTAINER) && body.contains(container) &&
+          container.closest('form') === root && !container.closest(INACTIVE_EDITOR_SELECTOR) &&
+          getComputedStyle(container).display !== 'none' && getComputedStyle(container).visibility !== 'hidden';
+        if (known) {
+          // A non-card element inside a present container is an unknown
+          // count, not permission to intercept another file.
+          for (var card of container.children) {
+            if (!card.matches(HOME_ATTACHMENT_CARD) || card.closest('form') !== root ||
+                card.closest(INACTIVE_EDITOR_SELECTOR) || !visible(card)) {
+              known = false;
+              continue;
+            }
+            var surfaces = Array.from(card.querySelectorAll('button.composer-attachment-surface[aria-label]'));
+            var surface = surfaces.length === 1 ? surfaces[0] : null;
+            var name = surface?.getAttribute('aria-label');
+            var removeButtons = Array.from(card.querySelectorAll('button[aria-label]')).filter(function (button) {
+              return button !== surface && button.getAttribute('aria-label') === name + ' 제거';
+            });
+            if (card.querySelector(HOME_ATTACHMENT_CARD) || !surface || !name || !name.trim() ||
+                !surface.parentElement?.matches('span.composer-attachment-surface') ||
+                surface.parentElement.parentElement !== card ||
+                surface.closest(INACTIVE_EDITOR_SELECTOR) || !visible(surface) ||
+                removeButtons.length !== 1 || removeButtons[0].closest(INACTIVE_EDITOR_SELECTOR) ||
+                !visible(removeButtons[0])) {
+              known = false;
+              continue;
+            }
+            native.push({node:card, names:new Set([name])});
+          }
+          // A second/native marker outside the one container or unrecognized
+          // wrapper must not be mistaken for an empty or known inventory.
+          if (markers.some(function (marker) { return !container.contains(marker); })) known = false;
+        }
+      } else if (containers.length !== 0 || markers.length !== 0) known = false;
+    }
+    // Overlapping testid and native nodes refer to one logical card. If a
+    // legacy wrapper contains multiple native cards, its ownership is unknown.
+    var entries = native.slice();
+    for (var chip of legacy) {
+      var overlaps = native.filter(function (entry) {
+        return entry.node === chip || entry.node.contains(chip) || chip.contains?.(entry.node);
+      });
+      if (overlaps.length > 1 || overlaps.some(function (entry) {
+        return chip !== entry.node && !entry.node.contains(chip);
+      })) known = false; // a larger legacy ancestor may contain other cards
+      if (!overlaps.length) entries.push({node:chip, names:chipNames(chip)});
+    }
+    return {known:known, entries:entries};
   }
 
+  // Read-only aggregate for the maintenance guard, in the same isolated
+  // content-script world. Do not expose filenames or elements.
+  globalThis.__cgpuiAttachmentSnapshot = function (root) {
+    try {
+      var owned = globalThis.__cgpuiOwnedComposer?.();
+      var composer = owned?.root === root ? owned.editor : uniqueVisibleComposer(root);
+      if (!attachmentSurfaceAllowed(currentSurfaceState().surface) || !composer ||
+          composerRoot(composer) !== root || matchComposer(composer) !== composer ||
+          !visible(composer) || hasCompetingEditor(root, composer) || root.closest?.(INACTIVE_EDITOR_SELECTOR))
+        return {known:false,count:0};
+      var snapshot = classifyAttachments(root);
+      return {known:snapshot.known,count:snapshot.entries.length};
+    } catch (_) { return {known:false,count:0}; }
+  };
+
   function checkRemainingSlots(task, count) {
-    if (chipsWithin(task.target.root).length + count > MAX_BATCH_ATTACHMENTS) {
+    var snapshot = classifyAttachments(task.target.root);
+    if (!snapshot.known) throw stageError("upload", "ATTACHMENT_COUNT_UNVERIFIED");
+    if (snapshot.entries.length + count > MAX_BATCH_ATTACHMENTS) {
       throw stageError("upload", "ATTACHMENT_LIMIT");
     }
   }
 
   function snapshotChipBaseline(root) {
-    return chipsWithin(root).map(function (node) {
-      return {node: node, names: chipNames(node)};
-    });
+    return classifyAttachments(root);
   }
 
   function chipNames(chip) {
@@ -992,7 +1083,7 @@
       var observer, timer, finished = false, latest = "unconfirmed";
       var names = files.map(function (file) { return file.name; });
       var root = task.target.root;
-      var previous = new Set(baseline.map(function (entry) { return entry.node; }));
+      var previous = new Set(baseline.entries.map(function (entry) { return entry.node; }));
       function finish(value) {
         if (finished) return;
         finished = true;
@@ -1006,7 +1097,9 @@
         if (!startedFromSameScope(task)) return cancel();
         var distinct = new Set();
         var statuses = [];
-        var chips = snapshotChipBaseline(root);
+        var snapshot = snapshotChipBaseline(root);
+        if (!snapshot.known) { latest = "unconfirmed"; return; }
+        var chips = snapshot.entries;
         for (var i = 0; i < names.length; ++i) {
           var name = names[i];
           var match = chips.find(function (candidate) {
@@ -1019,15 +1112,20 @@
         else if (distinct.size === names.length) return finish("displayed");
         else latest = distinct.size ? "partial" : "unconfirmed";
       }
+      function safeCheck() {
+        if (finished) return;
+        try { check(); } catch (_) { finish("unconfirmed"); }
+      }
       if (typeof MutationObserver !== "function") return finish("unconfirmed");
       task.cancelReceipt = cancel;
       try {
-        observer = new MutationObserver(check);
+        observer = new MutationObserver(safeCheck);
         observer.observe(root, {childList: true, subtree: true, characterData: true,
           attributes: true, attributeFilter: ["data-file-name", "data-filename", "title", "aria-label", "data-testid",
-            "hidden", "aria-hidden", "aria-busy", "aria-invalid", "data-upload-status"]});
-        timer = setTimeout(function () { finish(latest); }, 1200);
-        check();
+            "class", "data-composer-body", "data-composer-attachments", "data-visible-attachments",
+            "hidden", "inert", "aria-hidden", "aria-busy", "aria-invalid", "data-upload-status"]});
+        timer = setTimeout(function () { safeCheck(); finish(latest); }, 1200);
+        safeCheck();
       } catch (_) { finish("unconfirmed"); }
     });
   }
@@ -1042,13 +1140,14 @@
       receipt === "pending" ? "첨부가 대기 중입니다. 작성창에서 결과를 확인해 주세요." :
       receipt === "partial" ? "첨부 일부만 표시됩니다. 중복되지 않도록 목록을 확인해 주세요." :
       "첨부 표시를 확인하지 못했습니다. 목록을 먼저 확인해 주세요.";
-    if (recoverable) offerLocalSave(task, recoverable, message, otherOriginals);
-    else showStatus(message, receipt === "pending" ? "info" : "error", false, task.target);
+    var severity = receipt === "failed" ? "error" : "info";
+    if (recoverable) offerLocalSave(task, recoverable, message, otherOriginals, severity);
+    else showStatus(message, severity, false, task.target);
   }
 
-  function offerLocalSave(task, file, message, otherOriginals) {
+  function offerLocalSave(task, file, message, otherOriginals, severity) {
     if (!file || !startedFromSameScope(task)) return;
-    var revision = showStatus(message, "error", true, task.target);
+    var revision = showStatus(message, severity || "error", true, task.target);
     var toast = document.getElementById(APP + "-status");
     var save = document.createElement("button");
     save.type = "button";
@@ -1126,7 +1225,8 @@
       var reserved = group.kind === "image" ? task.nativeImageInput : task.uploadInput;
       if (reserved && input !== reserved) throw stageError(group.stage, "UPLOAD_INPUT_CHANGED");
       if (task.dispatched) throw stageError(group.stage, "ALREADY_DISPATCHED");
-      var baseline = task.confirmDisplay ? snapshotChipBaseline(task.target.root) : [];
+      var baseline = task.confirmDisplay ? snapshotChipBaseline(task.target.root) : null;
+      if (baseline && !baseline.known) throw stageError("upload", "ATTACHMENT_COUNT_UNVERIFIED");
       task.dispatched = true;
       injectFiles(input, group.files);
       // Retain serialization for native consumers that inspect FileList on a
@@ -1230,7 +1330,8 @@
     // MIME values, but use the worst *possible output count*, not the sum of
     // mutually exclusive outputs. One or many archived sources consume one slot.
     var possibleCount = Math.min(files.length, possibleNativeImages.length + nativeOtherFiles.length + 1);
-    if (possibleCount + chipsWithin(root).length > MAX_BATCH_ATTACHMENTS) return false;
+    var snapshot = classifyAttachments(root);
+    if (!snapshot.known || possibleCount + snapshot.entries.length > MAX_BATCH_ATTACHMENTS) return false;
     var input = findUploadInput(root, [zipProbe].concat(possibleNativeImages, nativeOtherFiles), possibleCount);
     if (!input) return false;
     var nativeImageInput = possibleNativeImages.length === files.length
@@ -1289,7 +1390,8 @@
 
     var target = captureTaskTarget(composer);
     if (!attachmentSurfaceAllowed(target.surface)) return false;
-    if (chipsWithin(root).length >= MAX_BATCH_ATTACHMENTS) return false;
+    var snapshot = classifyAttachments(root);
+    if (!snapshot.known || snapshot.entries.length >= MAX_BATCH_ATTACHMENTS) return false;
 
     var task = {
       target: target, text: text, createdAt: Date.now(), fileName: uniqueGeneratedName("txt"),

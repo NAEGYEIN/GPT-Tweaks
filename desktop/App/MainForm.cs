@@ -44,7 +44,7 @@ internal sealed class MainForm : Form
         layout.Controls.Add(_evidence);
         layout.Controls.Add(new Label
         {
-            Text = "관찰은 읽기 전용이며 45초 뒤 종료됩니다. ChatGPT 앱을 전경에 두고 직접 받아쓰기를 시작하세요. 오디오·받아쓴 내용은 읽거나 저장하지 않습니다.",
+            Text = "새 읽기 전용 조회는 최대 45초입니다. 진행 중인 시스템 조회의 반환·정리를 기다릴 수 있습니다. 공식 ChatGPT 앱을 전경에 두고 사용자가 직접 조작하세요. 최근 접근성 후보만 이 창의 메모리에 남으며 오디오·받아쓴 내용은 읽거나 저장하지 않습니다.",
             AutoSize = true, MaximumSize = new(560, 0), Margin = new Padding(3, 7, 3, 3)
         });
 
@@ -104,8 +104,9 @@ internal sealed class MainForm : Form
     private void StopScope(string message)
     {
         _observationLimit.Stop();
-        _status.Text = message;
         _stopping = _scope is not null;
+        _status.Text = _observing && _stopping
+            ? "관찰 중지 · 진행 중인 조회의 반환·정리 대기 · 자동 조작 없음" : message;
         _scope?.Dispose();
         UpdateUi();
     }
@@ -118,7 +119,7 @@ internal sealed class MainForm : Form
     private void OnWorkerEvidence(int generation, string value) => OnUi(() =>
     {
         if (generation != _scopeVersion || _stopping || !_observing) return;
-        _evidence.Text = $"마지막 관찰 · {value}";
+        _evidence.Text = $"최근 관찰 후보 (최신순, 현재 상태 아님)\n{value}";
         _evidence.Visible = true;
     });
 
@@ -126,6 +127,7 @@ internal sealed class MainForm : Form
     {
         if (generation != _scopeVersion) return;
         _observationLimit.Stop();
+        if (_observing) _status.Text = "관찰 종료 · 자동 조작 없음";
         _scope?.Dispose();
         _scope = null;
         _observing = _stopping = false;
