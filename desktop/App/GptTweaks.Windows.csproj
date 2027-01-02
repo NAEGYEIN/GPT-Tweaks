@@ -7,7 +7,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>GPT-Tweaks-Desktop</AssemblyName>
     <Product>GPT Tweaks Desktop</Product>
-    <Description>Local files and scoped Windows accessibility helpers for GPT Tweaks.</Description>
+    <Description>Scoped Windows accessibility companion for GPT Tweaks.</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>

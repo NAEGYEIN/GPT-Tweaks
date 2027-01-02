@@ -15,9 +15,9 @@ const manifest = JSON.parse(read("manifest.json"));
 const pkg = JSON.parse(read("package.json"));
 
 test("runtime and build metadata stay aligned", () => {
-  assert.equal(manifest.version, "0.10.0");
-  assert.equal(pkg.version, manifest.version);
-  assert.match(tweaks, /const VERSION = '0\.10\.0'/);
+  assert.equal(manifest.version, "0.11");
+  assert.equal(pkg.version, manifest.version + ".0");
+  assert.match(tweaks, /const VERSION = '0\.11'/);
   assert.match(build, /dist", "extension"/);
   assert.match(build, /path\.join\(root, "store", "assets"\)/);
   assert.doesNotMatch(build, /cws|release/i);
@@ -42,14 +42,15 @@ test("runtime contains only extension-native settings and maintenance paths", ()
 test("attachment delivery is one-shot and bound to the receiving composer", () => {
   for (const needle of [
     "function validateTaskTarget(task)",
-    'if (!attachmentSurfaceAllowed(current.surface))',
+    '!attachmentSurfaceAllowed(current.surface)',
     'if (current.href !== task.target.href)',
     "current.surfaceSerial !== task.target.surfaceSerial",
     "var composer = task.target.composer",
     "!composer.isConnected",
     "function deliverFileGroup(",
-    'await fileDelivery(task, groups)',
-    'validateUploadPlan(task, groups.slice(i))',
+    'await fileDelivery(task, [{stage:',
+    'validateUploadPlan(task, groups)',
+    'if (task.dispatched)',
     'UPLOAD_INPUT_CHANGED'
   ]) assert.ok(content.includes(needle), "missing attachment boundary: " + needle);
   for (const removed of [
@@ -83,7 +84,10 @@ test("settings have one transactional authority and consumers do not fall back t
   assert.match(tweaks,/record\.revision <= settingsRevision/);
   assert.doesNotMatch(tweaks,/localStorage\.(?:setItem|removeItem|clear)\(/);
   assert.doesNotMatch(content,/localStorage/);
-  assert.match(content,/cgpuiAttachmentSettings/);
+  assert.match(content,/__cgpuiReadAttachmentPolicy/);
+  assert.doesNotMatch(content,/dataset\.cgpuiAttachmentSettings/);
+  assert.match(tweaks,/experimentalChatAttachments: false, experimentalDotsAttachments: false/);
+  assert.match(content,/event\.isTrusted === true && event\.cancelable === true/);
 });
 
 test("surface detection has no default-Chat escape hatch or unused transition metadata",()=>{

@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -17,7 +18,7 @@ test("long text keeps independent files, bytes, thresholds and task boundaries",
   try{
     const ext=path.join(temp,"extension");
     fs.mkdirSync(path.join(ext,"src"),{recursive:true});
-    fs.copyFileSync(path.join(root,"src","content.js"),path.join(ext,"src","content.js"));
+    fs.writeFileSync(path.join(ext,"src","content.js"),syntheticAttachmentSource());
     fs.writeFileSync(path.join(ext,"manifest.json"),JSON.stringify({
       manifest_version:3,name:"Long text fixture",version:"0.0.1",
       content_scripts:[{matches:["https://chatgpt.com/*"],js:["src/content.js"],run_at:"document_idle",world:"ISOLATED"}]

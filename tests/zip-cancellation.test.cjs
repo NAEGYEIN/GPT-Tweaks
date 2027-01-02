@@ -13,7 +13,7 @@ function openZipRuntime({appendFails = false} = {}) {
   const body = {parentElement: html, appendChild(frame) {if (appendFails) throw Error("append failed"); frames.push(frame);}};
   const root = {isConnected: true, parentElement: body};
   const composer = {
-    nodeType: 1, isConnected: true, parentElement: root, closest() {return root;},
+    nodeType: 1, isConnected: true, parentElement: root, closest(selector) {return selector.startsWith("form") ? root : null;},
     matches(selector) {return selector.includes("#prompt-textarea");},
     getBoundingClientRect() {return {width: 100, height: 20};}
   };
@@ -64,7 +64,7 @@ function openZipRuntime({appendFails = false} = {}) {
   assert.ok(source.includes(startup));
   const isolated = source.replace(startup, "  return {captureTaskTarget, buildImageZipInWorker};");
   const api = new Function("window", "document", "location", "getComputedStyle", "chrome", "globalThis", "MutationObserver", "FileReader", "MessageChannel", "Blob", "setTimeout", "clearTimeout",
-    "return " + isolated)(window, document, location, () => ({display: "block", visibility: "visible"}), chrome, {chrome}, MutationObserver, FileReader, MessageChannel, Blob, setTimer, clearTimer);
+    "return " + isolated)(window, document, location, () => ({display: "block", visibility: "visible"}), chrome, {chrome, __cgpuiReadAttachmentSurface: () => ({surface:html.dataset.cgpuiSurface,surfaceSerial:html.dataset.cgpuiSurfaceSerial})}, MutationObserver, FileReader, MessageChannel, Blob, setTimer, clearTimer);
   const task = {target: api.captureTaskTarget(composer)};
   const outcome = {settled: false};
   api.buildImageZipInWorker([file], p => progress.push(p), task).then(

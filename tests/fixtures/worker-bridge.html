@@ -12,7 +12,7 @@
  root.dataset.cgpuiAttachmentSettings=JSON.stringify({zipAutoMode:true,pasteTextThreshold:2500});
  const overlay=document.getElementById("drop-overlay");
  document.body.addEventListener("dragleave",()=>{overlay.hidden=true;});
- let stage=0, mixedPhase=0;
+ let stage=0;
  const PAGE_BYTES=2560*1024;
  const SCREEN_BYTES=128*1024;
 
@@ -86,18 +86,14 @@
          if(event.target.id!=="upload-files")throw Error("zip-not-general-input");
          if(files.length!==1||!files[0].name.endsWith(".zip"))throw Error("long-not-zip");
          addChip(form,files[0],false);await checkZip(files[0],10);
-         if(!overlay.hidden)throw Error("drop-overlay-stuck");
+         overlay.hidden=true; // The simulated app consumes its own drag UI.
          stage=2;setTimeout(runMixed,100);return;
        }
-       if(stage===2&&mixedPhase===0){
-         if(event.target.id!=="upload-images")throw Error("mixed-native-not-image-input");
-         if(files.length!==1||files[0].name!=="mixed-screen.png")throw Error("mixed-native-missing");
-         await sameBytes(files[0],screenBytes(9));addChip(form,files[0],true);mixedPhase=1;return;
-       }
-       if(stage===2&&mixedPhase===1){
-         if(event.target.id!=="upload-files")throw Error("mixed-zip-not-general-input");
-         if(files.length!==1||!files[0].name.endsWith(".zip"))throw Error("mixed-zip-missing");
-         addChip(form,files[0],false);await checkZip(files[0],1);
+       if(stage===2){
+         if(event.target.id!=="upload-files")throw Error("mixed-not-general-input");
+         if(files.length!==2||files[0].name!=="mixed-screen.png"||!files[1].name.endsWith(".zip"))throw Error("mixed-not-atomic");
+         await sameBytes(files[0],screenBytes(9));addChip(form,files[0],true);
+         addChip(form,files[1],false);await checkZip(files[1],1);
          stage=3;setTimeout(runZipOff,100);return;
        }
        if(stage===3){

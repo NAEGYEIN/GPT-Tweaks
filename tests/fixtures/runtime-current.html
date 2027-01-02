@@ -167,11 +167,24 @@ if(new URLSearchParams(location.search).has("blank")){
         tx.onabort=()=>{db.close();reject(tx.error);};
       };
     });
-    const applied=new Promise(resolve=>document.addEventListener("cgpui-keyboard-settings",resolve,{once:true}));
     const channel=new BroadcastChannel("cgpui.settings.v1");
     channel.postMessage("changed");
     channel.close();
-    await applied;
+    // The runtime intentionally no longer publishes keyboard-setting events.
+    // Wait for the committed snapshot's actual UI effects, with a finite bound.
+    const deadline=performance.now()+4000;
+    const applied=()=>{
+      const visible=document.getElementById("cgpui-menu-overlay-library")?.style.display==="block";
+      const draggable=document.getElementById("fixture-project")?.getAttribute("draggable")==="true";
+      const optimized=document.querySelectorAll('[data-cgpui-screen-optimized="1"]').length>0;
+      return (!("menuLinks" in patch)||visible===patch.menuLinks) &&
+        (!("newChatLink" in patch)||draggable===patch.newChatLink) &&
+        (!("screenOptimization" in patch)||optimized===patch.screenOptimization);
+    };
+    while(!applied()){
+      if(performance.now()>=deadline) throw Error("Committed settings UI not observed: "+JSON.stringify(patch));
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
   };
   window.setActualModel=setActual;
   window.setSurface=(surface)=>{

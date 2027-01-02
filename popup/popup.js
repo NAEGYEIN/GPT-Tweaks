@@ -10,6 +10,8 @@ const controls = {
   newChatLink: $("newChatLink"),
   menuLinks: $("menuLinks"),
   splitLongImageZip: $("splitLongImageZip"),
+  experimentalChatAttachments: $("experimentalChatAttachments"),
+  experimentalDotsAttachments: $("experimentalDotsAttachments"),
   dictationTextDefault: $("dictationTextDefault"),
 
   pasteTextThreshold: $("pasteTextThreshold"),
@@ -72,6 +74,8 @@ function render(snapshot) {
   controls.newChatLink.checked = !!settings.newChatLink;
   controls.menuLinks.checked = !!settings.menuLinks;
   controls.splitLongImageZip.checked = settings.splitLongImageZip === true;
+  controls.experimentalChatAttachments.checked = settings.experimentalChatAttachments === true;
+  controls.experimentalDotsAttachments.checked = settings.experimentalDotsAttachments === true;
   controls.dictationTextDefault.checked = settings.dictationTextDefault === true;
   controls.pasteTextThreshold.value = String(settings.pasteTextThreshold);
   $("surface").textContent = surfaceLabel(snapshot.surface);
@@ -149,7 +153,7 @@ async function savePatch(patch) {
   }
 }
 
-for (const key of ["screenOptimization", "newChatLink", "menuLinks", "dotsAutoSummary", "dotsCollapseCompleted", "newChatInstant", "splitLongImageZip", "dictationTextDefault"]) {
+for (const key of ["screenOptimization", "newChatLink", "menuLinks", "dotsAutoSummary", "dotsCollapseCompleted", "newChatInstant", "splitLongImageZip", "dictationTextDefault", "experimentalChatAttachments", "experimentalDotsAttachments"]) {
   controls[key].addEventListener("change", () => patch({ [key]: controls[key].checked }));
 }
 

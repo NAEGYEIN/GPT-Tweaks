@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -31,7 +32,8 @@ async function setup(browser) {
   });
   const page = await context.newPage();
   await page.goto("https://chatgpt.com/dots/test");
-  for (const name of ["tweaks.js", "content.js"]) await page.addScriptTag({path: path.join(root, "src", name)});
+  await page.addScriptTag({path: path.join(root, "src", "tweaks.js")});
+  await page.addScriptTag({content:syntheticAttachmentSource()});
   await page.waitForSelector("#cgpui-zip-mode-button");
   await page.evaluate(() => {
     window.output = [];
@@ -178,7 +180,7 @@ test("Dots counts existing scoped chips before routing; unmarked acknowledgement
     });
     assert.equal(await paste(page,"cap"),true);
     await page.waitForFunction(() => output.length === 2 && !window.__cgpuiAttachmentBusy());
-    assert.match(await page.locator(result).textContent(),/첨부 표시는 확인되지 않았습니다/);
+    assert.match(await page.locator(result).textContent(),/첨부 표시를 확인하지 못했습니다/);
     assert.equal(await page.locator(result).getByRole("button",{name:"파일 저장"}).count(),1);
     assert.equal(await page.locator(editor).textContent(),"보존할 초안");
   } finally { await browser.close(); }

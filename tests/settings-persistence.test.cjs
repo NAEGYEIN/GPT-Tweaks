@@ -602,12 +602,12 @@ test("simultaneous startup migrates once, keeps the original and observes the co
   assert.equal(storage.migrations,1);
 
   assert.equal(first.keyboard(),undefined);
-  assert.deepEqual(second.attachment(),{pasteTextThreshold:2500,zipAutoMode:false,splitLongImageZip:false});
+  assert.deepEqual(second.attachment(),{pasteTextThreshold:2500,zipAutoMode:false,splitLongImageZip:false,experimentalChatAttachments:false,experimentalDotsAttachments:false});
   assert.equal((await first.request("patch-settings",{patch:{sendShortcut:"Ctrl+Enter",newlineShortcut:"Shift+Enter",pasteTextThreshold:5000}})).ok,true);
   await storage.flushNotifications();
 
   assert.equal(second.keyboard(),undefined);
-  assert.deepEqual(second.attachment(),{pasteTextThreshold:5000,zipAutoMode:false,splitLongImageZip:false});
+  assert.deepEqual(second.attachment(),{pasteTextThreshold:5000,zipAutoMode:false,splitLongImageZip:false,experimentalChatAttachments:false,experimentalDotsAttachments:false});
   const third=openRuntime(storage);
   await third.ready;
   assert.equal(third.attachment().pasteTextThreshold,5000);

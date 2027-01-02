@@ -231,11 +231,26 @@ test("ZIP-only toolbar keeps zero automatic model work and hot-path performance 
     assert.equal(excludedReads,0,"settings application must not measure excluded conversation buttons");
 
     // Scroll bursts may reposition overlays, but must never rescan project buttons.
-    const projectsBefore=await page.evaluate(()=>window.queryCounts.projects);
+    // Let previously queued settings and DOM-observer work settle before
+    // attributing queries to the scroll burst. Never discard post-scroll work.
+    const projectsBefore=await page.evaluate(async()=>{
+      const deadline=performance.now()+4000;
+      let count=window.queryCounts.projects, quietSince=performance.now();
+      while(performance.now()-quietSince<300){
+        if(performance.now()>=deadline) throw Error("Project query count did not settle");
+        await new Promise(resolve=>setTimeout(resolve,20));
+        if(window.queryCounts.projects!==count){
+          count=window.queryCounts.projects;
+          quietSince=performance.now();
+        }
+      }
+      return count;
+    });
     await page.evaluate(()=>{
       for(let i=0;i<50;i++) window.dispatchEvent(new Event("scroll"));
     });
-    await page.waitForTimeout(100);
+    // Observe longer than the runtime's 110ms overlay debounce as well.
+    await page.waitForTimeout(400);
     const projectsAfter=await page.evaluate(()=>window.queryCounts.projects);
     assert.equal(projectsAfter,projectsBefore,"scroll hot path must not rescan project buttons");
 

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../src/content.js"), "utf8");
 
-function openAttachmentRuntime({navigation = true, threshold = 1000, zipAutoMode = false} = {}) {
+function openAttachmentRuntime({navigation = true, threshold = 1000, zipAutoMode = false, optIn = true} = {}) {
   const inputs = [];
   const globalInputs = [];
   const received = [];
@@ -34,7 +34,7 @@ function openAttachmentRuntime({navigation = true, threshold = 1000, zipAutoMode
   const composer = {
     tagName: "DIV", nodeType: 1, isConnected: true, parentElement: root,
     matches(selector) {return selector.includes("#prompt-textarea");},
-    closest() {return root;},
+    closest(selector) {return selector.startsWith("form") ? root : null;},
     getBoundingClientRect() {return {width: 200, height: 40};}
   };
   const setTimer = (fn, delay = 0) => {
@@ -58,10 +58,17 @@ function openAttachmentRuntime({navigation = true, threshold = 1000, zipAutoMode
   const startup = '  window.addEventListener("paste", handlePaste, true);\n  window.addEventListener("drop", handleDrop, true);\n  console.info("[ChatGPT Tweaks] clipboard listeners installed");';
   assert.ok(source.includes(startup));
   const isolated = source.replace(startup,
-    "  return {findUploadInput, findImageUploadInput, captureTaskTarget, validateTaskTarget, deliverFileGroup, processLongTextTask, handleLongTextPaste, handlePaste, handleDrop, textAttachmentThreshold};");
-  const fn = new Function("window", "document", "location", "getComputedStyle", "DataTransfer", "File", "Event", "setTimeout", "clearTimeout", "queueMicrotask", "console", "URL",
+    "  return {findUploadInput, findImageUploadInput, captureTaskTarget, validateTaskTarget, deliverFileGroup, processLongTextTask, handleLongTextPaste, handlePaste, handleDrop, textAttachmentThreshold, clipboardFiles};");
+  const fn = new Function("window", "document", "location", "globalThis", "getComputedStyle", "DataTransfer", "File", "Event", "setTimeout", "clearTimeout", "queueMicrotask", "console", "URL",
     "return " + isolated);
-  const api = fn(window, document, location, () => ({display: "block", visibility: "visible"}), DataTransfer, File, Event, setTimer, clearTimer, fn => Promise.resolve().then(fn),
+  const isolatedWorld = {
+    __cgpuiReadAttachmentSurface: () => ({surface: "chat", surfaceSerial: 1}),
+    __cgpuiReadAttachmentPolicy: () => {
+      const raw = document.documentElement.dataset.cgpuiAttachmentSettings;
+      return raw ? {...JSON.parse(raw), experimentalChatAttachments: optIn, epoch: raw} : null;
+    }
+  };
+  const api = fn(window, document, location, isolatedWorld, () => ({display: "block", visibility: "visible"}), DataTransfer, File, Event, setTimer, clearTimer, fn => Promise.resolve().then(fn),
     {info(...args) {messages.push(args);}, warn(...args) {messages.push(args);}, error(...args) {messages.push(args);}}, URL);
   function addInput({id = "", accept = "", multiple = true, outside = false, owned = !outside, disabled = false} = {}) {
     const input = {
@@ -122,6 +129,14 @@ test("unrestricted owned input accepts an image and no global image input is use
   assert.equal(r.api.findImageUploadInput(r.root, [png]), local);
 });
 
+test("a pure native image uses one exact owned dedicated image control", () => {
+  const r = openAttachmentRuntime();
+  const dedicated = r.addInput({accept: "image/png,image/jpeg"});
+  const general = r.addInput();
+  assert.equal(r.api.findImageUploadInput(r.root, [png]), dedicated);
+  assert.equal(r.api.findUploadInput(r.root, [png, zip]), general);
+});
+
 test("only explicit form-associated external inputs can be used", () => {
   const r = openAttachmentRuntime();
   const associated = r.addInput({outside: true, owned: true, accept: ".TXT"});
@@ -174,7 +189,7 @@ test("mixed native file and text paste is not replaced with TXT when ZIP is off"
   r.addInput();
   const file = new r.File(["image"], "screen.png", {type: "image/png"});
   const event = {
-    target: r.composer, defaultPrevented: false,
+    target: r.composer, defaultPrevented: false, isTrusted: true, cancelable: true,
     clipboardData: {items: [], files: [file], getData() {return "a".repeat(3000);}},
     preventDefault() {this.defaultPrevented = true;}, stopImmediatePropagation() {}
   };
@@ -199,7 +214,7 @@ test("queued stale text cancels normally and fresh text still delivers", async (
 
 function pasteCount(r, n) {
   const event = {
-    target: r.composer, defaultPrevented: false,
+    target: r.composer, defaultPrevented: false, isTrusted: true, cancelable: true,
     clipboardData: {items: [], files: [], getData() {return "가".repeat(n);}},
     preventDefault() {this.defaultPrevented = true;}, stopImmediatePropagation() {}
   };
@@ -249,7 +264,7 @@ test("readonly composer preserves native paste and cancels queued attachment del
   const stale=r.api.processLongTextTask(r.textTask());
   r.composer.readOnly=true;
   const event={
-    target:r.composer,defaultPrevented:false,
+    target:r.composer,defaultPrevented:false,isTrusted:true,cancelable:true,
     clipboardData:{items:[],files:[],getData(){return "가".repeat(3000);}},
     preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}
   };
@@ -270,7 +285,7 @@ test("TXT threshold counts Unicode code points, not UTF-16 code units",async()=>
   const r=openAttachmentRuntime({threshold:1000});
   r.addInput();
   function paste(text){
-    const event={target:r.composer,defaultPrevented:false,clipboardData:{items:[],files:[],getData(){return text;}},
+    const event={target:r.composer,defaultPrevented:false,isTrusted:true,cancelable:true,clipboardData:{items:[],files:[],getData(){return text;}},
       preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
     r.api.handlePaste(event);
     return event.defaultPrevented;
@@ -286,7 +301,7 @@ test("foreign paste remains native even with the previous composer focused",asyn
   r.addInput();
   r.document.activeElement=r.composer;
   const foreign={nodeType:1,tagName:"DIV",matches:()=>false,closest:()=>null};
-  const event={target:foreign,defaultPrevented:false,composedPath:()=>[foreign],
+  const event={target:foreign,defaultPrevented:false,isTrusted:true,cancelable:true,composedPath:()=>[foreign],
     clipboardData:{items:[],files:[],getData:()=> "가".repeat(3000)},
     preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
   r.api.handlePaste(event);
@@ -299,7 +314,7 @@ test("nested paste path retains the actual receiving composer",async()=>{
   const r=openAttachmentRuntime();
   r.addInput();
   const child={nodeType:1,tagName:"SPAN",matches:()=>false,parentElement:r.composer};
-  const event={target:child,defaultPrevented:false,
+  const event={target:child,defaultPrevented:false,isTrusted:true,cancelable:true,
     clipboardData:{items:[],files:[],getData:()=> "가".repeat(3000)},
     preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
   r.api.handlePaste(event);
@@ -319,7 +334,7 @@ test("foreign and ambiguous page drops do not route to the first or focused comp
   r.document.querySelectorAll=selector=>selector.includes("prompt-textarea")?[r.composer,second]:originalQuery(selector);
   r.document.activeElement=r.composer;
   for(const target of [foreign,body]){
-    const event={target,defaultPrevented:false,dataTransfer:{files:[new r.File(["image"],"page.png",{type:"image/png"})]},
+    const event={target,defaultPrevented:false,isTrusted:true,cancelable:true,dataTransfer:{files:[new r.File(["image"],"page.png",{type:"image/png"})]},
       preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
     const task=r.api.handleDrop(event);
     await r.drain();
@@ -334,12 +349,13 @@ test("marked project textarea paste remains owned and foreign project textarea s
   r.go("/g/g-p-demo/project");
   r.composer.tagName="TEXTAREA";
   r.composer.matches=selector=>selector==='[data-cgpui-project-editor="1"]';
+  r.composer.closest=selector=>selector.startsWith("form") || selector==='[data-cgpui-project-composer="1"]' ? r.root : null;
   r.root.querySelectorAll=selector=>selector==='[data-cgpui-project-editor="1"]'?[r.composer]:r.root.elements;
   r.root.contains=node=>node===r.root;
   r.addInput();
   const foreign={tagName:"TEXTAREA",nodeType:1,isConnected:true,matches:()=>false,closest:()=>r.root,parentElement:r.root};
   const paste=target=>{
-    const event={target,defaultPrevented:false,clipboardData:{items:[],files:[],getData:()=> "가".repeat(3000)},
+    const event={target,defaultPrevented:false,isTrusted:true,cancelable:true,clipboardData:{items:[],files:[],getData:()=> "가".repeat(3000)},
       preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
     r.api.handlePaste(event);
     return event.defaultPrevented;
@@ -355,7 +371,7 @@ test("without a committed settings snapshot paste remains native; a later snapsh
   r.addInput();
   delete r.document.documentElement.dataset.cgpuiAttachmentSettings;
   const paste=()=>{
-    const event={target:r.composer,defaultPrevented:false,clipboardData:{items:[],files:[],getData:()=> "가".repeat(1000)},
+    const event={target:r.composer,defaultPrevented:false,isTrusted:true,cancelable:true,clipboardData:{items:[],files:[],getData:()=> "가".repeat(1000)},
       preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
     r.api.handlePaste(event);
     return event.defaultPrevented;
@@ -379,4 +395,72 @@ test("a retained existing selection is never cleared or overwritten", async () =
   await assert.rejects(r.api.deliverFileGroup(r.task(),"txt-upload","file",[txt]),/UPLOAD_INPUT_MISSING/);
   assert.deepEqual(input.files,[previous]);
   assert.deepEqual(r.received,[]);
+});
+
+test("untrusted and noncancelable events, and default-off profiles, leave app gestures alone",async()=>{
+  for (const {optIn,isTrusted,cancelable} of [
+    {optIn:false,isTrusted:true,cancelable:true},{optIn:true,isTrusted:false,cancelable:true},
+    {optIn:true,isTrusted:true,cancelable:false},
+  ]) {
+    const r=openAttachmentRuntime({optIn,zipAutoMode:true});
+    r.addInput();
+    const never=()=>{throw Error("unqualified event changed");};
+    r.api.handlePaste({target:r.composer,isTrusted,cancelable,
+      clipboardData:{getData:()=>"가".repeat(1000)},preventDefault:never,stopImmediatePropagation:never});
+    r.api.handleDrop({target:r.composer,isTrusted,cancelable,
+      dataTransfer:{files:[new r.File(["img"],"page.png",{type:"image/png"})]},preventDefault:never,stopImmediatePropagation:never});
+    await r.drain();assert.deepEqual(r.received,[]);
+  }
+});
+
+test("rich text and mixed file+plain text stay native even with the experimental mode enabled",async()=>{
+  const r=openAttachmentRuntime({zipAutoMode:true});
+  r.addInput();
+  for (const clipboardData of [
+    {types:["text/plain","text/html"],getData:()=>"가".repeat(1000)},
+    {types:["Files","text/plain"],files:[new r.File(["img"],"page.png",{type:"image/png"})],getData:()=>"pasted note"},
+  ]) {
+    const event={target:r.composer,isTrusted:true,cancelable:true,clipboardData,
+      preventDefault(){throw Error("rich or mixed data swallowed");}, stopImmediatePropagation(){}};
+    r.api.handlePaste(event);
+  }
+  await r.drain();assert.deepEqual(r.received,[]);
+});
+
+test("file items are extracted once, without coalescing distinct files with the same name",()=>{
+  const r=openAttachmentRuntime();
+  const first=new r.File(["first"],"same.png",{type:"image/png"});
+  const second=new r.File(["second"],"same.png",{type:"image/png"});
+  const duplicate=new r.File(["first"],"same.png",{type:"image/png"});
+  const asItem=file=>({kind:"file",getAsFile:()=>file});
+  assert.deepEqual(r.api.clipboardFiles({items:[asItem(first),asItem(second)],files:[duplicate,second]}),[first,second]);
+  assert.deepEqual(r.api.clipboardFiles({items:[asItem(first),asItem(null)],files:[duplicate,second]}),[duplicate,second]);
+});
+
+test("two compatible owned inputs cancel interception even if one resembles a known upload control",()=>{
+  const r=openAttachmentRuntime();
+  r.addInput({id:"upload-files"});
+  r.addInput({id:"other-file"});
+  assert.equal(r.api.findUploadInput(r.root,[txt]),null);
+  assert.equal(pasteCount(r,1000),false);
+});
+
+test("prepared TXT does not dispatch if attachment opt-in changes before the task starts",async()=>{
+  const r=openAttachmentRuntime();
+  r.addInput();
+  assert.equal(pasteCount(r,1000),true);
+  r.document.documentElement.dataset.cgpuiAttachmentSettings=JSON.stringify({pasteTextThreshold:2500});
+  await r.drain();assert.deepEqual(r.received,[]);
+});
+
+test("one selection cannot be dispatched twice for the same prepared task",async()=>{
+  const r=openAttachmentRuntime();
+  r.addInput();
+  const task=r.task();
+  const outcome=Promise.allSettled([r.api.deliverFileGroup(task,"upload","file",[txt]),r.api.deliverFileGroup(task,"upload","file",[txt])]);
+  await r.drain();
+  const results=await outcome;
+  assert.equal(results[0].status,"fulfilled");
+  assert.match(results[1].reason.message,/ALREADY_DISPATCHED/);
+  assert.deepEqual(r.received,[["note.txt"]]);
 });

@@ -120,37 +120,111 @@ await Run("JPEG SOF is parsed and EXIF orientation coordinate maps are bijective
     return Task.CompletedTask;
 });
 
-await Run("dictation rejects wrong focus, identity, missing controls and unknown state", () =>
+var hidden = new DictationObservation(true, true, true, true, "recording-A", "show-A",
+    true, true, TextPresentation.Hidden);
+var idle = hidden with
+{
+    Recording = false, RecordingId = null, TargetId = null, Callable = false, Presentation = TextPresentation.Unknown
+};
+
+await Run("dictation will not arm from an unverified profile or attach mid-recording", () =>
 {
     var control = new DictationSession();
-    var x = new DictationObservation(true, true, true, "A", true, true, TextPresentation.Hidden);
-    foreach (var observation in new[] { x with { TargetForeground = false }, x with { IdentityVerified = false },
-        x with { Callable = false }, x with { UniqueTarget = false }, x with { Session = null },
-        x with { Presentation = TextPresentation.Unknown } })
-        Require(control.Observe(observation) == DictationDecision.DoNothing);
+    Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    Require(control.Observe(idle with { CapabilityVerified = false }) == DictationDecision.DoNothing);
+    Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    Require(control.Observe(idle) == DictationDecision.DoNothing);
+    Require(control.Observe(hidden with { CapabilityVerified = false }) == DictationDecision.DoNothing);
+    Require(!control.TryBegin(hidden));
     return Task.CompletedTask;
 });
 
-await Run("dictation shows only once, respects later manual hiding, and resets at verified idle", () =>
+await Run("dictation rejects wrong focus, identity, missing controls and unknown state", () =>
+{
+    foreach (var observation in new[] { hidden with { TargetForeground = false }, hidden with { IdentityVerified = false },
+        hidden with { Callable = false }, hidden with { UniqueTarget = false }, hidden with { RecordingId = null },
+        hidden with { TargetId = null }, hidden with { Presentation = TextPresentation.Unknown } })
+    {
+        var control = new DictationSession();
+        Require(control.Observe(idle) == DictationDecision.DoNothing);
+        Require(control.Observe(observation) == DictationDecision.DoNothing);
+        Require(!control.TryBegin(hidden));
+    }
+    return Task.CompletedTask;
+});
+
+await Run("dictation requires matching fresh target and consumes a rejected offer", () =>
+{
+    foreach (var fresh in new[] { hidden with { TargetId = "replaced" }, hidden with { RecordingId = "new-owner" },
+        hidden with { Presentation = TextPresentation.Visible }, hidden with { TargetForeground = false },
+        hidden with { UniqueTarget = false }, idle })
+    {
+        var control = new DictationSession();
+        control.Observe(idle);
+        Require(control.Observe(hidden) == DictationDecision.ShowOnce);
+        Require(!control.TryBegin(fresh));
+        Require(!control.TryBegin(hidden));
+        Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    }
+    return Task.CompletedTask;
+});
+
+await Run("dictation confirms same-recording visibility separately and never repeats the write", () =>
 {
     var control = new DictationSession();
-    var x = new DictationObservation(true, true, true, "A", true, true, TextPresentation.Hidden);
-    Require(control.Observe(x) == DictationDecision.ShowOnce);
-    Require(control.Observe(x with { Presentation = TextPresentation.Visible }) == DictationDecision.DoNothing);
-    Require(control.Observe(x) == DictationDecision.DoNothing);
-    Require(control.Observe(x with { TargetForeground = false }) == DictationDecision.DoNothing);
-    Require(control.Observe(x) == DictationDecision.DoNothing);
-    Require(control.Observe(x with { Recording = false }) == DictationDecision.DoNothing);
-    Require(control.Observe(x with { Session = "B" }) == DictationDecision.ShowOnce);
+    control.Observe(idle);
+    Require(control.Observe(hidden) == DictationDecision.ShowOnce);
+    Require(control.TryBegin(hidden) && control.AwaitingResult);
+    Require(!control.TryBegin(hidden));
+    Require(!control.TryConfirm(hidden));
+    Require(control.TryConfirm(hidden with { TargetId = "hide-A", Presentation = TextPresentation.Visible }));
+    Require(!control.AwaitingResult);
+    Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    return Task.CompletedTask;
+});
+
+await Run("dictation readback rejects an old recording reappearing after scope changes", () =>
+{
+    foreach (var changed in new[] { hidden with { RecordingId = "other", Presentation = TextPresentation.Visible },
+        hidden with { TargetForeground = false, Presentation = TextPresentation.Visible }, idle })
+    {
+        var control = new DictationSession();
+        control.Observe(idle);
+        Require(control.Observe(hidden) == DictationDecision.ShowOnce);
+        Require(control.TryBegin(hidden));
+        Require(!control.TryConfirm(changed) && !control.AwaitingResult);
+        Require(!control.TryConfirm(hidden with { Presentation = TextPresentation.Visible }));
+        Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    }
+    return Task.CompletedTask;
+});
+
+await Run("dictation timeout, remount and foreground loss do not rearm a recording", () =>
+{
+    var control = new DictationSession();
+    control.Observe(idle);
+    Require(control.Observe(hidden) == DictationDecision.ShowOnce);
+    Require(control.TryBegin(hidden));
+    control.EndAttempt();
+    Require(!control.TryConfirm(hidden with { Presentation = TextPresentation.Visible }));
+    Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    var replaced = hidden with { RecordingId = "remounted" };
+    Require(control.Observe(replaced) == DictationDecision.DoNothing);
+    Require(control.Observe(replaced with { TargetForeground = false }) == DictationDecision.DoNothing);
+    Require(control.Observe(replaced) == DictationDecision.DoNothing);
+    control.Observe(idle);
+    Require(control.Observe(replaced) == DictationDecision.ShowOnce);
+    Require(control.TryBegin(replaced));
     return Task.CompletedTask;
 });
 
 await Run("already-visible transcript suppresses reshows for the recording", () =>
 {
     var control = new DictationSession();
-    var x = new DictationObservation(true, true, true, "C", true, true, TextPresentation.Visible);
-    Require(control.Observe(x) == DictationDecision.DoNothing);
-    Require(control.Observe(x with { Presentation = TextPresentation.Hidden }) == DictationDecision.DoNothing);
+    control.Observe(idle);
+    Require(control.Observe(hidden with { Callable = false, Presentation = TextPresentation.Visible }) == DictationDecision.DoNothing);
+    Require(control.Observe(hidden) == DictationDecision.DoNothing);
+    Require(!control.TryBegin(hidden));
     return Task.CompletedTask;
 });
 

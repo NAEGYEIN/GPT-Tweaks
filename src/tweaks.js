@@ -1,8 +1,32 @@
 (() => {
   'use strict';
 
+/*
+MIT License
+
+Copyright (c) 2026 NAEGYEIN
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
   const APP = 'cgpui';
-  const VERSION = '0.10.0';
+  const VERSION = '0.11';
   const STORE_KEYS = {
     settings: 'cgpui.settings.v1',
   };
@@ -15,6 +39,7 @@
       dotsAutoSummary: true, dotsCollapseCompleted: true,
       newChatInstant: false,
       zipAutoMode: true, splitLongImageZip: false,
+      experimentalChatAttachments: false, experimentalDotsAttachments: false,
       dictationTextDefault: false,
     },
   };
@@ -57,13 +82,29 @@
   }
 
 
+  let attachmentPolicy = null;
+  let attachmentPolicyEpoch = 0;
+  // Use the isolated-world policy for decisions. The DOM marker below is
+  // informational/diagnostic only; the page cannot grant interception.
+  globalThis.__cgpuiReadAttachmentPolicy = () => attachmentPolicy;
+  globalThis.__cgpuiReadAttachmentSurface = () => ({surface: currentSurface, surfaceSerial});
+
   function publishAttachmentSettings() {
     if (!document.documentElement) return;
-    document.documentElement.dataset.cgpuiAttachmentSettings = JSON.stringify({
+    const settings = Object.freeze({
       pasteTextThreshold: state.settings.pasteTextThreshold,
       zipAutoMode: state.settings.zipAutoMode,
       splitLongImageZip: state.settings.splitLongImageZip,
+      experimentalChatAttachments: state.settings.experimentalChatAttachments === true,
+      experimentalDotsAttachments: state.settings.experimentalDotsAttachments === true,
     });
+    const marker = JSON.stringify(settings);
+    if (!attachmentPolicy || attachmentPolicy.marker !== marker) {
+      attachmentPolicy = Object.freeze({...settings, epoch: ++attachmentPolicyEpoch, marker});
+    }
+    if (document.documentElement.dataset.cgpuiAttachmentSettings !== marker) {
+      document.documentElement.dataset.cgpuiAttachmentSettings = marker;
+    }
   }
 
   // Clipboard handling is extension-native in src/content.js. Keep a single paste path.
@@ -721,11 +762,16 @@
   function syncZipButtonState() {
     const button = document.getElementById(`${APP}-zip-mode-button`);
     if (!button) return;
-    const active = zipAutoEnabled();
-    const pressed = String(active);
-    const title = active ? 'ZIP 자동 분류 ON' : 'ZIP 자동 분류 OFF';
+    const compatibilityEnabled = currentSurface === 'dots'
+      ? state.settings.experimentalDotsAttachments === true
+      : state.settings.experimentalChatAttachments === true;
+    const preferred = zipAutoEnabled();
+    const pressed = String(preferred);
+    const title = (preferred ? 'ZIP 자동 분류 설정 ON' : 'ZIP 자동 분류 설정 OFF') +
+      (compatibilityEnabled ? '' : ' · 자동 첨부 실험 기능을 켜야 적용');
+    const active = String(compatibilityEnabled && preferred);
     if (button.textContent !== 'Z') button.textContent = 'Z';
-    if (button.dataset.active !== pressed) button.dataset.active = pressed;
+    if (button.dataset.active !== active) button.dataset.active = active;
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
     if (button.getAttribute('aria-label') !== title) button.setAttribute('aria-label', title);
     if (button.title !== title) button.title = title;

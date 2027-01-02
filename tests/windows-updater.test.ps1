@@ -33,6 +33,19 @@ function New-TargetFixture([string]$Name, [string]$Version = '0.9.0', [string]$K
     Initialize-Fixture $path $Version 'original' $Key
     return (Get-VerifiedTarget $path)
 }
+function New-ReleaseFixture([string]$Tag, [string]$AssetName) {
+    [pscustomobject]@{
+        tag_name=$Tag; draft=$false; prerelease=$false
+        assets=@([pscustomobject]@{
+            name=$AssetName; size=123
+            digest=('sha256:' + ('A' * 64))
+            browser_download_url=$script:ReleasePrefix + "$Tag/$AssetName"
+        })
+    }
+}
+function Get-LocalReleaseFixture([string]$Zip, [string]$Version='0.11') {
+    [pscustomobject]@{Version=$Version; Bytes=(Get-Item -LiteralPath $Zip).Length; Sha=(Get-Sha256 $Zip)}
+}
 function Get-FixtureHashes([string]$Path) {
     $value = [ordered]@{}
     foreach ($relative in $script:ManagedFiles) { $value[$relative] = Get-Sha256 (Get-ManagedPath $Path $relative) }
@@ -40,16 +53,67 @@ function Get-FixtureHashes([string]$Path) {
 }
 
 try {
+    $fixed = New-ReleaseFixture 'v0.11' 'GPT-Tweaks-Web.zip'
+    $fixed.assets += (New-ReleaseFixture 'v0.11' 'GPT-Tweaks.zip').assets[0]
+    $verified = ConvertTo-VerifiedPublicRelease $fixed
+    Assert-True ($verified.Version -ceq '0.11' -and $verified.Url.EndsWith('/v0.11/GPT-Tweaks-Web.zip') -and
+        $verified.Sha -ceq ('a' * 64) -and $verified.Bytes -eq 123) 'Wrong fixed Web transport asset.'
+    $oldRelease = ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.10.0' 'GPT-Tweaks-v0.10.0.zip')
+    Assert-True ($oldRelease.Version -ceq '0.10.0' -and $oldRelease.Url.EndsWith('/v0.10.0/GPT-Tweaks-v0.10.0.zip')) 'Legacy asset migration failed.'
+    Assert-True ((ConvertTo-ExtensionVersion '0.11') -eq (ConvertTo-ExtensionVersion '0.11.0')) 'Equivalent versions do not compare equally.'
+    Assert-True ((ConvertTo-ExtensionVersion '0.12') -gt (ConvertTo-ExtensionVersion '0.9')) 'Numeric ordering lost.'
+    Assert-True ((ConvertTo-ExtensionVersion '1.65535') -eq [version]'1.65535.0') 'Upper bound rejected.'
+    foreach ($bad in @('0.011','0.11.00','v0.11','0.11.0.0','0.11-dev', "0.11`n")) {
+        Assert-Throws { ConvertTo-ExtensionVersion $bad } 'Unexpected version format'
+    }
+    foreach ($bad in @('0.65536','0.0','0.0.0','0.1.65536')) {
+        Assert-Throws { ConvertTo-ExtensionVersion $bad } 'Version outside'
+    }
+    Assert-Throws { ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.11.0' 'GPT-Tweaks-v0.11.0.zip') } 'Expected a two-part release tag'
+    Assert-Throws { ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.10' 'GPT-Tweaks-Web.zip') } 'Expected a legacy three-part release tag'
+    Assert-Throws { ConvertTo-VerifiedPublicRelease (New-ReleaseFixture 'v0.11' 'GPT-Tweaks.zip') } 'Missing or ambiguous'
+    $malformedAsset = New-ReleaseFixture 'v0.11' 'GPT-Tweaks-Web.zip'
+    $malformedAsset.assets[0].name = @('GPT-Tweaks-Web.zip')
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $malformedAsset } 'Missing or ambiguous'
+    $fixed.assets += $fixed.assets[0]
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $fixed } 'Missing or ambiguous'
+    $badRelease = New-ReleaseFixture 'v0.11' 'GPT-Tweaks-Web.zip'
+    $officialUrl = $badRelease.assets[0].browser_download_url
+    $badRelease.assets[0].browser_download_url = $officialUrl + '?other'
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $badRelease } 'Unexpected asset URL'
+    $badRelease.assets[0].browser_download_url = $officialUrl
+    $badRelease.assets[0].size = '123'
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $badRelease } 'Unexpected release asset size'
+    $badRelease.assets[0].size = 20MB + 1
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $badRelease } 'Unexpected release asset size'
+    $badRelease.assets[0].size = 123
+    $badRelease.assets[0].digest = $null
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $badRelease } 'missing GitHub SHA-256'
+    $badRelease.prerelease = $true
+    Assert-Throws { ConvertTo-VerifiedPublicRelease $badRelease } 'Unsupported release tag'
+    Write-Host 'PASS fixed/legacy release asset, exact URL, numeric version and metadata validation'
+
+    $malformedManifest = Join-Path $root 'malformed-manifest.json'
+    foreach ($payload in @(
+        '{"name":["ChatGPT Tweaks"],"manifest_version":3,"version":"0.11"}',
+        '{"name":"ChatGPT Tweaks","manifest_version":"3","version":"0.11"}',
+        '{"name":"ChatGPT Tweaks","manifest_version":3,"version":"0.11","key":["value"]}'
+    )) {
+        Set-Content -LiteralPath $malformedManifest -Value $payload -Encoding UTF8
+        Assert-Throws { Read-ExtensionManifest $malformedManifest } 'Unexpected manifest'
+    }
+    Write-Host 'PASS malformed manifest identity and key rejected'
+
     $source = Join-Path $root 'zip-input'
     $zip = Join-Path $root 'valid.zip'
     $stage = Join-Path $root 'stage'
-    Initialize-Fixture $source '0.10.0' 'updated'
+    Initialize-Fixture $source '0.11' 'updated'
     New-Item -ItemType Directory -Path $stage | Out-Null
     [IO.Compression.ZipFile]::CreateFromDirectory($source, $zip)
-    $release = [pscustomobject]@{Version='0.10.0'; Bytes=(Get-Item -LiteralPath $zip).Length; Sha=(Get-Sha256 $zip)}
+    $release = Get-LocalReleaseFixture $zip
     $new = Initialize-VerifiedStage $zip $stage $release
 
-    $first = New-TargetFixture 'forward'
+    $first = New-TargetFixture 'forward' '0.10.0'
     $sidecar = Join-Path $first 'local-settings.json'
     Set-Content -LiteralPath $sidecar -Value 'must remain'
     $sidecarSha = Get-Sha256 $sidecar
@@ -61,19 +125,28 @@ try {
     $saved = @(Get-ChildItem -Directory (Split-Path -Parent $first) -Filter 'chatgpt-tweaks-backup-public-*')
     Assert-True ($saved.Count -eq 1) 'Unexpected backup count.'
     $backup = Read-BackupRecord $first $saved[0].FullName
-    Assert-True ($backup.Version -eq '0.9.0' -and (Test-InstalledFiles $saved[0].FullName $initialHashes)) 'Backup integrity mismatch.'
+    Assert-True ($backup.Version -eq '0.10.0' -and (Test-InstalledFiles $saved[0].FullName $initialHashes)) 'Backup integrity mismatch.'
     Write-Host 'PASS update, manifest revision, unmanaged file preservation, fully verified no-op'
 
     Set-Content -LiteralPath (Get-ManagedPath $first 'src/content.js') -Value 'damaged same-version'
     Assert-True ((Complete-OrRecoverPublicUpdate $first $stage $new) -eq 'Updated') 'Same-version repair was skipped.'
     Assert-True (Test-InstalledFiles $first $new.Hashes) 'Same-version repair mismatch.'
-    Write-Host 'PASS same-version hash-based repair'
+    $latestSaved = @(Get-ChildItem -Directory (Split-Path -Parent $first) -Filter 'chatgpt-tweaks-backup-public-*' |
+        Where-Object { (Read-BackupRecord $first $_.FullName).Version -ceq '0.11' })
+    Assert-True ($latestSaved.Count -eq 1) 'Two-part backup version was not preserved.'
+    Write-Host 'PASS same-version hash-based repair and two-part backup ledgers'
 
     $key = New-TargetFixture 'key' '0.9.0' 'different-key'
     Assert-Throws { Complete-OrRecoverPublicUpdate $key $stage $new } 'manifest key mismatch'
-    $ahead = New-TargetFixture 'ahead' '0.11.0'
+    $equivalent = New-TargetFixture 'numeric-equivalent' '0.11.0'
+    Assert-True ((Complete-OrRecoverPublicUpdate $equivalent $stage $new) -eq 'Updated') 'Equivalent numeric version was treated as a downgrade.'
+    $equivalentBackup = @(Get-ChildItem -Directory (Split-Path -Parent $equivalent) -Filter 'chatgpt-tweaks-backup-public-*')[0].FullName
+    Assert-True ((Read-BackupRecord $equivalent $equivalentBackup).Version -eq '0.11.0') 'Three-part backup version was not preserved.'
+    $ahead = New-TargetFixture 'ahead' '0.12'
     Assert-Throws { Complete-OrRecoverPublicUpdate $ahead $stage $new } 'Downgrade blocked'
-    Write-Host 'PASS extension identity and downgrade gates'
+    $patchAhead = New-TargetFixture 'patch-ahead' '0.11.1'
+    Assert-Throws { Complete-OrRecoverPublicUpdate $patchAhead $stage $new } 'Downgrade blocked'
+    Write-Host 'PASS extension identity, equivalent numeric versions and downgrade gates'
 
     $broken = New-TargetFixture 'rollback'
     $old = Get-FixtureHashes $broken
@@ -109,6 +182,18 @@ try {
     Assert-True ((Test-InstalledFiles $recover $old) -and !(Test-Path -LiteralPath $marker)) 'Recovery did not verify and clear marker.'
     Write-Host 'PASS interrupted update blocks new runs; verified explicit recovery clears marker'
 
+    $locked = New-TargetFixture 'locked'
+    $lockedBefore = Get-FixtureHashes $locked
+    $lockPath = Join-Path (Split-Path -Parent $locked) '.chatgpt-tweaks-update.lock'
+    $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $lockError = $null
+        try { Complete-OrRecoverPublicUpdate $locked $stage $new | Out-Null } catch { $lockError = $_.Exception }
+        Assert-True ($null -ne $lockError -and (Test-InstalledFiles $locked $lockedBefore)) 'Concurrent update did not stop before writing.'
+    } finally { $lock.Dispose() }
+    Assert-True (@(Get-ChildItem -Directory (Split-Path -Parent $locked) -Filter 'chatgpt-tweaks-backup-public-*').Count -eq 0) 'Concurrent update touched the backup area.'
+    Write-Host 'PASS concurrent update lock guards against writes'
+
     $legacy = New-TargetFixture 'legacy'
     $legacyMarker = Join-Path (Split-Path -Parent $legacy) '.chatgpt-tweaks-pending'
     Set-Content -LiteralPath $legacyMarker -Value '{"Schema":"unknown"}'
@@ -116,15 +201,39 @@ try {
     Assert-True (Test-Path -LiteralPath $legacyMarker) 'Legacy marker was removed.'
     Write-Host 'PASS unrecognized recovery marker preserved without modification'
 
-    $modifiedRelease = [pscustomobject]@{Version='0.10.0'; Bytes=$release.Bytes; Sha=('0'*64)}
+    $modifiedRelease = [pscustomobject]@{Version='0.11'; Bytes=$release.Bytes; Sha=('0'*64)}
     Assert-Throws { Initialize-VerifiedStage $zip $stage $modifiedRelease } 'SHA-256 mismatch'
     $extraZip = Join-Path $root 'wrong.zip'
     [IO.File]::Copy($zip, $extraZip)
     $archive = [IO.Compression.ZipFile]::Open($extraZip, [IO.Compression.ZipArchiveMode]::Update)
     try { $archive.CreateEntry('../foreign.txt') | Out-Null } finally { $archive.Dispose() }
-    $extra = [pscustomobject]@{Version='0.10.0'; Bytes=(Get-Item -LiteralPath $extraZip).Length; Sha=(Get-Sha256 $extraZip)}
-    Assert-Throws { Initialize-VerifiedStage $extraZip $stage $extra } 'Unexpected or duplicate entry'
-    Write-Host 'PASS release SHA-256 and ZIP path allowlist'
+    Assert-Throws { Initialize-VerifiedStage $extraZip $stage (Get-LocalReleaseFixture $extraZip) } 'Unexpected or duplicate entry'
+    $duplicatedZip = Join-Path $root 'duplicate.zip'
+    [IO.File]::Copy($zip, $duplicatedZip)
+    $archive = [IO.Compression.ZipFile]::Open($duplicatedZip, [IO.Compression.ZipArchiveMode]::Update)
+    try { $archive.CreateEntry('manifest.json') | Out-Null } finally { $archive.Dispose() }
+    Assert-Throws { Initialize-VerifiedStage $duplicatedZip $stage (Get-LocalReleaseFixture $duplicatedZip) } 'Unexpected or duplicate entry'
+    $zipLink = Join-Path $root 'linked.zip'
+    [IO.File]::Copy($zip, $zipLink)
+    $archive = [IO.Compression.ZipFile]::Open($zipLink, [IO.Compression.ZipArchiveMode]::Update)
+    try { $archive.GetEntry('src/content.js').ExternalAttributes = -1610612736 } finally { $archive.Dispose() } # Unix symlink type: 0xA0000000
+    Assert-Throws { Initialize-VerifiedStage $zipLink $stage (Get-LocalReleaseFixture $zipLink) } 'Unexpected file type'
+    $expandedZip = Join-Path $root 'expanded.zip'
+    [IO.File]::Copy($zip, $expandedZip)
+    $archive = [IO.Compression.ZipFile]::Open($expandedZip, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $archive.GetEntry('src/content.js').Delete()
+        $large = $archive.CreateEntry('src/content.js').Open()
+        try {
+            $block = [byte[]]::new(1MB)
+            for ($i = 0; $i -lt 20; $i++) { $large.Write($block, 0, $block.Length) }
+        } finally { $large.Dispose() }
+    } finally { $archive.Dispose() }
+    Assert-Throws { Initialize-VerifiedStage $expandedZip $stage (Get-LocalReleaseFixture $expandedZip) } 'Unexpected extracted asset size'
+    $mismatchStage = Join-Path $root 'mismatch-stage'
+    New-Item -ItemType Directory -Path $mismatchStage | Out-Null
+    Assert-Throws { Initialize-VerifiedStage $zip $mismatchStage (Get-LocalReleaseFixture $zip '0.11.0') } 'ZIP manifest version differs'
+    Write-Host 'PASS release SHA-256, version spelling and ZIP path/type/expanded size limits'
 
     if ($env:OS -ne 'Windows_NT') {
         $links = New-TargetFixture 'link'

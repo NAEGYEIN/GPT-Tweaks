@@ -6,7 +6,7 @@ namespace GptTweaks.Windows;
 internal static class Program
 {
     internal static string Version => typeof(Program).Assembly
-        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.10.0";
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.11";
 
     [STAThread]
     private static void Main()
@@ -14,7 +14,7 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        // One UIA controller/hotkey owner per interactive Windows session.
+        // One optional UIA controller per interactive Windows session.
         using var singleInstance = new Mutex(false, "Local\\GPT-Tweaks-Desktop-7E0D210F");
         bool owns;
         try { owns = singleInstance.WaitOne(0); }

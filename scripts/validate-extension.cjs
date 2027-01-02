@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { versionsAgree } = require("./version.cjs");
 
 const root = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
@@ -8,7 +9,7 @@ const errors = [];
 
 if (manifest.manifest_version !== 3) errors.push("manifest_version must be 3");
 if (manifest.name !== "ChatGPT Tweaks") errors.push("manifest name must be ChatGPT Tweaks");
-if (manifest.version !== pkg.version) errors.push("manifest/package version mismatch");
+if (!versionsAgree(manifest.version, pkg.version)) errors.push("manifest/package version mismatch or invalid format");
 
 const scripts = manifest.content_scripts || [];
 if (scripts.length !== 2) errors.push("expected ISOLATED tweaks + deferred content declarations");

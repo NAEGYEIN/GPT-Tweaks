@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
  const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
 const test=require('node:test');
 test('synthetic Dots: actual ZIP worker bytes, mixed batch and retained native file input', {
@@ -16,7 +17,8 @@ test('synthetic Dots: actual ZIP worker bytes, mixed batch and retained native f
  return r.abort()});
  await c.addInitScript(()=>{window.chrome=window.chrome||{};window.chrome.runtime={getURL:path=>'https://extension-fixture.invalid/'+path,onMessage:{addListener(fn){window.reloadSafety=()=>new Promise(resolve=>fn({app:'chatgpt-tweaks',type:'reload-safety'},{},resolve))}}}});
  await p.goto('https://chatgpt.com/dots/test');
- for (const f of ['tweaks.js','content.js']) await p.addScriptTag({path:path.join(__dirname,'..','src',f)});
+ await p.addScriptTag({path:path.join(__dirname,'../src/tweaks.js')});
+ await p.addScriptTag({content:syntheticAttachmentSource()});
  await p.waitForSelector('#cgpui-zip-mode-button');
  await p.evaluate(()=>{window.results=[];window.retain=false;document.querySelector('input[type=file]').addEventListener('change',async e=>{
    const owner=e.target.form.id, files=[...e.target.files];

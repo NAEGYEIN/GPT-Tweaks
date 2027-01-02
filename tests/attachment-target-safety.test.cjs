@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -18,7 +19,8 @@ test("replaced composer never receives a stale attachment and a fresh task still
     const ext=path.join(temp,"extension");
     fs.mkdirSync(path.join(ext,"src"),{recursive:true});
     for(const name of ["content.js","zip-worker.js","zip-bridge.js","zip-bridge.html","vendor-fflate.js"]){
-      fs.copyFileSync(path.join(root,"src",name),path.join(ext,"src",name));
+      if (name==="content.js") fs.writeFileSync(path.join(ext,"src",name),syntheticAttachmentSource());
+      else fs.copyFileSync(path.join(root,"src",name),path.join(ext,"src",name));
     }
     fs.writeFileSync(path.join(ext,"manifest.json"),JSON.stringify({
       manifest_version:3,name:"Attachment target safety fixture",version:"0.0.1",

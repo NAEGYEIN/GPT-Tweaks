@@ -6,7 +6,8 @@
   var TEXT_ATTACHMENT_THRESHOLD_VALUES = [1000, 2500, 5000];
   var MAX_SOURCE_BYTES = 500 * 1024 * 1024;
   var MAX_ZIP_BYTES = 512 * 1024 * 1024;
-  var MAX_DOTS_ATTACHMENTS = 20;
+  var MAX_BATCH_ATTACHMENTS = 20;
+  var MAX_TEXT_BYTES = 20 * 1024 * 1024;
   var MAX_PENDING_TASKS = 8;
   var MAX_SOURCE_ENTRIES = 4096;
   var CHIP_SELECTOR = '[data-testid="attachment"],[data-testid="file-chip"],[data-testid^="file-chip-"],[data-testid="attachment-chip"],[data-testid^="attachment-chip-"],[data-testid="composer-attachment"]';
@@ -17,6 +18,8 @@
   var LONG_IMAGE_ASPECT_WIDTH = 9;
   var LONG_IMAGE_ASPECT_HEIGHT = 20;
   var IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|webp|bmp|gif|avif|heic|heif|tiff?|svg|ico)$/i;
+  var INACTIVE_EDITOR_SELECTOR = '[hidden],[inert],[aria-hidden="true"]';
+  var FOREIGN_EDITOR_SELECTOR = 'textarea,input,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]';
   var COMPOSER_SELECTORS = [
     '#prompt-textarea.ProseMirror[contenteditable="true"]',
     '#prompt-textarea[contenteditable="true"]',
@@ -31,8 +34,7 @@
   var statusRevision = 0;
   var statusScope = null;
   var generatedFileSequence = 0;
-  var imageTaskQueue = Promise.resolve();
-  var textTaskQueue = Promise.resolve();
+  var attachmentTaskQueue = Promise.resolve();
   var deliveryQueue = Promise.resolve();
   var pendingAttachmentTasks = 0;
   // The popup must not refresh the tab while an intercepted paste/drop is queued.
@@ -40,6 +42,8 @@
   var navigationGeneration = 0;
   var composerEpochs = new WeakMap();
   var activeZipTargetCheck = null;
+  var attachmentTargetChecks = new Set();
+  var pendingSourceBytes = 0;
   var observedHref = String(location.href || "");
   var navigationTrackingAvailable = !!window.navigation &&
     typeof window.navigation.addEventListener === "function";
@@ -54,12 +58,14 @@
       observedHref = href;
       if (statusScope && (statusScope.href !== href || statusScope.navigationGeneration !== navigationGeneration)) clearOwnedStatus(statusRevision);
       if (activeZipTargetCheck) activeZipTargetCheck();
+      attachmentTargetChecks.forEach(function (check) { check(); });
     });
   }
   window.addEventListener("pagehide", function () {
     navigationGeneration += 1;
     if (statusScope) clearOwnedStatus(statusRevision);
     if (activeZipTargetCheck) activeZipTargetCheck();
+    attachmentTargetChecks.forEach(function (check) { check(); });
   });
 
   function visible(el) {
@@ -78,7 +84,8 @@
     return !!editor?.isConnected && !editor.disabled && !editor.readOnly &&
       editor.getAttribute?.("contenteditable") !== "false" &&
       editor.getAttribute?.("aria-disabled") !== "true" &&
-      editor.getAttribute?.("aria-readonly") !== "true";
+      editor.getAttribute?.("aria-readonly") !== "true" &&
+      !editor.closest?.(INACTIVE_EDITOR_SELECTOR);
   }
 
   function projectComposerRoot(editor) {
@@ -93,7 +100,21 @@
     return globalThis.__cgpuiAttachmentDotsLocation?.() === true || /^\/dots\/[^/]+\/?$/.test(location.pathname);
   }
   function attachmentSurfaceAllowed(surface) {
-    return surface === "dots" ? dotsAttachmentRoute() : surface === "chat" && !/^\/dots(?:\/|$)/.test(location.pathname);
+    if (surface === "dots") return dotsAttachmentRoute();
+    if (surface !== "chat") return false;
+    try {
+      var path = new URL(location.href).pathname;
+      return /^\/(?:c\/[a-z0-9_-]+\/?|g\/g-p-[a-z0-9_-]+(?:\/(?:project|c\/[a-z0-9_-]+))?\/?)?$/i.test(path);
+    } catch (_) { return false; }
+  }
+
+  function compatibleAttachmentMode(surface, policy) {
+    return policy && (surface === "chat" && policy.experimentalChatAttachments === true ||
+      surface === "dots" && policy.experimentalDotsAttachments === true);
+  }
+
+  function trustedAttachmentGesture(event) {
+    return event.isTrusted === true && event.cancelable === true && !event.defaultPrevented;
   }
   function ownedContext(editor) {
     var context = globalThis.__cgpuiOwnedComposer?.();
@@ -102,6 +123,7 @@
   function matchComposer(node) {
     if (!usableComposer(node) || node.nodeType !== 1 || typeof node.matches !== "function") return null;
     if (dotsAttachmentRoute()) return ownedContext(node) ? node : null;
+    if (node.closest?.('dialog,[role="dialog"],[aria-modal="true"],nav,aside')) return null;
     if (projectLandingRoute()) return projectComposerRoot(node) ? node : null;
     if (ownedContext(node)) return node;
     for (var i = 0; i < COMPOSER_SELECTORS.length; i += 1) {
@@ -129,7 +151,7 @@
       // A marked project editor may itself be a textarea.
       if (!project && node.tagName === "INPUT") return null;
       var direct = matchComposer(node);
-      if (direct) return direct;
+      if (direct) return visible(direct) ? direct : null;
       if (node.tagName === "TEXTAREA" || node.tagName === "INPUT") return null;
       if (node.matches?.('[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]')) return null;
     }
@@ -139,29 +161,32 @@
   function clipboardFiles(data) {
     if (!data) return [];
 
-    // Chromium/Windows can expose the same clipboard image through both
-    // DataTransfer.items and DataTransfer.files as distinct File objects.
-    // Prefer the item list and only use files as a fallback; never merge both.
-    var itemFiles = [];
+    // Use exactly one representation; never merge items with FileList.
+    // If item enumeration is incomplete, preserve the complete FileList.
+    var items = [];
+    var files = [];
     try {
-      var items = Array.from(data.items || []);
-      for (var i = 0; i < items.length; i += 1) {
-        if (items[i].kind !== "file") continue;
-        var itemFile = items[i].getAsFile();
-        if (itemFile && typeof itemFile.arrayBuffer === "function") itemFiles.push(itemFile);
-      }
+      items = Array.from(data.items || []).filter(function (item) { return item.kind === "file"; })
+        .map(function (item) { return item.getAsFile(); });
     } catch (_) {}
-    if (itemFiles.length) return itemFiles;
+    try { files = Array.from(data.files || []); } catch (_) {}
+    var completeItems = items.length && items.every(function (item) { return typeof item?.arrayBuffer === "function"; });
+    var completeFiles = files.every(function (file) { return typeof file?.arrayBuffer === "function"; });
+    if (completeItems && items.length >= files.length) return items;
+    return completeFiles && files.length >= items.length ? files : [];
+  }
 
-    var fallbackFiles = [];
+  function transferHasType(data, pattern) {
+    try { return Array.from(data?.types || []).some(function (type) { return pattern.test(type); }); }
+    catch (_) { return true; }
+  }
+
+  function droppedDirectory(data) {
     try {
-      var files = Array.from(data.files || []);
-      for (var j = 0; j < files.length; j += 1) {
-        var file = files[j];
-        if (file && typeof file.arrayBuffer === "function") fallbackFiles.push(file);
-      }
-    } catch (_) {}
-    return fallbackFiles;
+      return Array.from(data?.items || []).some(function (item) {
+        return item.kind === "file" && item.webkitGetAsEntry?.()?.isDirectory === true;
+      });
+    } catch (_) { return true; }
   }
 
   function clipboardPlainText(data) {
@@ -177,13 +202,9 @@
   }
 
   function readAttachmentSettings() {
-    try {
-      var shared = document.documentElement && document.documentElement.dataset.cgpuiAttachmentSettings;
-      var settings = shared && JSON.parse(shared);
-      return settings && typeof settings === "object" && !Array.isArray(settings) ? settings : null;
-    } catch (_) {
-      return null;
-    }
+    // Authoritative policy comes from the other isolated-world content script.
+    try { return globalThis.__cgpuiReadAttachmentPolicy?.() || null; }
+    catch (_) { return null; }
   }
 
   function textAttachmentThreshold() {
@@ -219,7 +240,7 @@
     }
     return composer.closest('form[data-chatgpt-composer]') ||
       composer.closest('form[data-type="unified-composer"]') ||
-      composer.closest("form") || composer.parentElement || null;
+      (composer.matches?.("#prompt-textarea") ? composer.closest("form") : null);
   }
 
   function inputLooksImageOnly(input) {
@@ -245,7 +266,7 @@
     });
   }
 
-  function selectUploadInput(root, files, imageGroup) {
+  function selectUploadInput(root, files, imageGroup, requiredSlots) {
     if (!root || root === document || !root.isConnected || !files || !files.length) return null;
     var formRoot = String(root.tagName || "").toUpperCase() === "FORM";
     var nodes = Array.from(root.querySelectorAll('input[type="file"]'));
@@ -259,38 +280,40 @@
       if (seen.has(input)) continue;
       seen.add(input);
       if (!input.isConnected || input.type !== "file" || input.disabled ||
+          input.getAttribute?.("aria-disabled") === "true" || input.hasAttribute?.("webkitdirectory") ||
+          input.closest?.("[inert]") ||
           (typeof input.matches === "function" && input.matches(":disabled"))) continue;
       if (formRoot ? input.form !== root : !!input.form) continue;
       if (input.files?.length) continue;
-      if (files.length > 1 && !input.multiple) continue;
+      if ((requiredSlots == null ? files.length : requiredSlots) > 1 && !input.multiple) continue;
       if (!files.every(function (file) { return acceptAllowsFile(input, file); })) continue;
       var imageOnly = inputLooksImageOnly(input);
-      if (!imageGroup && imageOnly) continue;
-      var score = imageGroup && imageOnly ? 200 : 0;
-      if (input.id === "upload-files") score += 40;
-      if (/upload|file/i.test([input.name, input.id, input.getAttribute("data-testid")].filter(Boolean).join(" "))) score += 10;
-      if (input.multiple) score += 5;
-      candidates.push({input: input, score: score});
+      if (imageGroup !== imageOnly) continue;
+      candidates.push(input);
     }
-    candidates.sort(function (a, b) { return b.score - a.score; });
-    if (candidates.length > 1 && candidates[0].score === candidates[1].score) return null;
-    return candidates.length ? candidates[0].input : null;
+    return candidates.length === 1 ? candidates[0] : null;
   }
 
-  function findUploadInput(root, files) {
-    return selectUploadInput(root, files, false);
+  function findUploadInput(root, files, requiredSlots) {
+    return selectUploadInput(root, files, false, requiredSlots);
   }
 
   function findImageUploadInput(root, files) {
-    return selectUploadInput(root, files, true);
+    return selectUploadInput(root, files, true) || findUploadInput(root, files);
   }
 
   function injectFiles(input, files) {
     var transfer = new DataTransfer();
     files.forEach(function (file) { transfer.items.add(file); });
-    if (input.files?.length) throw stageError("upload", "UPLOAD_INPUT_OCCUPIED");
+    if (transfer.files.length !== files.length || input.files?.length) {
+      throw stageError("upload", "FILE_SELECTION_UNAVAILABLE");
+    }
     input.files = transfer.files;
-    // One canonical change event. Never redispatch delivered files.
+    if (input.files?.length !== files.length || files.some(function (file, index) {
+      var assigned = input.files[index];
+      return !assigned || assigned.name !== file.name || assigned.size !== file.size || assigned.type !== file.type;
+    })) throw stageError("upload", "FILE_SELECTION_NOT_SET");
+    // One canonical change event. Never simulate trusted input or redispatch.
     input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   }
 
@@ -432,10 +455,7 @@
       if (checkTarget) checkTarget();
     }
     return {
-      fileCount: files.length,
       nativeFiles: classified.filter(function (item) { return item.mode === "native"; }).map(function (item) { return item.file; }),
-      nativeImages: classified.filter(function (item) { return item.mode === "native" && isImageFile(item.file); }).map(function (item) { return item.file; }),
-      nativeOtherFiles: classified.filter(function (item) { return item.mode === "native" && !isImageFile(item.file); }).map(function (item) { return item.file; }),
       zipEntries: classified.filter(function (item) { return item.mode === "zip"; }),
       zipFiles: classified.filter(function (item) { return item.mode === "zip"; }).map(function (item) { return item.file; }),
       classified: classified
@@ -492,7 +512,7 @@
     });
   }
 
-  function watchZipTarget(task, onCancel) {
+  function watchZipTarget(task, onCancel, wholeTask) {
     var path = new Set();
     var composer = task.target.composer;
     for (var node = composer; node; node = node.parentElement) path.add(node);
@@ -523,15 +543,46 @@
       observer.observe(document.documentElement, {
         childList: true, attributes: true, attributeFilter: ["data-cgpui-surface", "data-cgpui-surface-serial", "data-cgpui-attachment-settings"]
       });
-      activeZipTargetCheck = check;
+      if (wholeTask) attachmentTargetChecks.add(check);
+      else activeZipTargetCheck = check;
     } catch (error) {
       observer.disconnect();
       throw error;
     }
     return function () {
       observer.disconnect();
+      attachmentTargetChecks.delete(check);
       if (activeZipTargetCheck === check) activeZipTargetCheck = null;
     };
+  }
+
+  function enqueueAttachment(event, task, sourceBytes, run) {
+    if (pendingAttachmentTasks >= MAX_PENDING_TASKS || sourceBytes + pendingSourceBytes > MAX_SOURCE_BYTES) return false;
+    // Watch from interception, not merely while the ZIP Worker is running.
+    // A detached/reinserted composer is a different draft lifecycle.
+    var stopWatching = null;
+    try {
+      taskComposer(task, "capture");
+      if (typeof MutationObserver === "function") {
+        stopWatching = watchZipTarget(task, function () {
+          if (task.invalidated) return;
+          task.invalidated = true;
+          if (activeZipTargetCheck) activeZipTargetCheck();
+          if (task.cancelReceipt) task.cancelReceipt();
+        }, true);
+      }
+    } catch (_) { return false; }
+    event.preventDefault();
+    if (!event.defaultPrevented) { stopWatching?.(); return false; }
+    event.stopImmediatePropagation();
+    pendingAttachmentTasks += 1;
+    pendingSourceBytes += sourceBytes;
+    attachmentTaskQueue = attachmentTaskQueue.catch(function () {}).then(run).finally(function () {
+      if (stopWatching) stopWatching();
+      pendingAttachmentTasks -= 1;
+      pendingSourceBytes -= sourceBytes;
+    });
+    return true;
   }
 
   function buildImageZipInWorker(files, onProgress, task, zipEntries) {
@@ -807,20 +858,20 @@
   }
 
   function currentSurfaceState() {
-    var html = document.documentElement;
+    var state = globalThis.__cgpuiReadAttachmentSurface?.();
     return {
-      surface: String(html && html.dataset.cgpuiSurface || "unknown"),
-      surfaceSerial: String(html && html.dataset.cgpuiSurfaceSerial || "0"),
+      surface: String(state?.surface || "unknown"),
+      surfaceSerial: String(state?.surfaceSerial || "0"),
       href: String(location.href || "")
     };
   }
 
-  function multipleOwnedEditors(root) {
+  function hasCompetingEditor(root, owner) {
     if (!root || typeof root.querySelectorAll !== "function") return false;
-    var candidates = new Set();
-    for (var editor of root.querySelectorAll(COMPOSER_SELECTORS.join(","))) {
-      if (matchComposer(editor) && visible(editor)) candidates.add(editor);
-      if (candidates.size > 1) return true;
+    for (var editor of root.querySelectorAll(FOREIGN_EDITOR_SELECTOR)) {
+      if (editor !== owner && editor.nodeType === 1 && editor.matches?.(FOREIGN_EDITOR_SELECTOR) &&
+          !(editor.tagName === "INPUT" && editor.type !== "text" && editor.type !== "search") &&
+          usableComposer(editor) && visible(editor)) return true;
     }
     return false;
   }
@@ -836,13 +887,22 @@
       composer: composer,
       root: root,
       rootEpoch: composerEpochs.get(root) || 0,
-      originalChips: chipsWithin(root)
+      originalChips: chipsWithin(root),
+      policyEpoch: readAttachmentSettings()?.epoch
     };
   }
 
   function validateTaskTarget(task) {
     var current = currentSurfaceState();
-    if (!attachmentSurfaceAllowed(current.surface)) return { ok: false, reason: "SURFACE_NOT_CHAT" };
+    if (task.invalidated || !attachmentSurfaceAllowed(current.surface) || current.surface !== task.target.surface) {
+      return { ok: false, reason: "SURFACE_OR_COMPOSER_CHANGED" };
+    }
+    if (task.userGesture) {
+      var policy = readAttachmentSettings();
+      if (!compatibleAttachmentMode(current.surface, policy) || policy.epoch !== task.target.policyEpoch) {
+        return { ok: false, reason: "ATTACHMENT_POLICY_CHANGED" };
+      }
+    }
     if (current.href !== task.target.href) return { ok: false, reason: "ROUTE_CHANGED" };
     if (!navigationTrackingAvailable || navigationGeneration !== task.target.navigationGeneration) {
       return { ok: false, reason: "NAVIGATION_GENERATION_CHANGED" };
@@ -854,17 +914,6 @@
       return { ok: false, reason: "COMPOSER_SUBMITTED" };
     }
     return { ok: true, reason: "MATCH" };
-  }
-
-  function clearNativeDropUi(target) {
-    queueMicrotask(function () {
-      ["dragleave", "dragend"].forEach(function (type) {
-        try {
-          var event = new DragEvent(type, { bubbles: true, cancelable: false, composed: true });
-          (target && target.isConnected ? target : document).dispatchEvent(event);
-        } catch (_) {}
-      });
-    });
   }
 
   function imageProgressMessage(progress) {
@@ -890,7 +939,7 @@
     var composer = task.target.composer;
     if (!composer || !composer.isConnected || matchComposer(composer) !== composer || !visible(composer) ||
         !task.target.root || !task.target.root.isConnected ||
-        composerRoot(composer) !== task.target.root || multipleOwnedEditors(task.target.root) ||
+        composerRoot(composer) !== task.target.root || hasCompetingEditor(task.target.root, composer) ||
         task.target.originalChips?.some(function (chip) { return !task.target.root.contains(chip); })) {
       throw stageError("target", "COMPOSER_REPLACED_OR_MISSING");
     }
@@ -905,7 +954,7 @@
   }
 
   function checkRemainingSlots(task, count) {
-    if (task.target.surface === "dots" && chipsWithin(task.target.root).length + count > MAX_DOTS_ATTACHMENTS) {
+    if (chipsWithin(task.target.root).length + count > MAX_BATCH_ATTACHMENTS) {
       throw stageError("upload", "ATTACHMENT_LIMIT");
     }
   }
@@ -930,38 +979,71 @@
     catch (_) { return false; }
   }
 
+  function chipUploadState(node) {
+    if (node.matches?.('[aria-invalid="true"],[data-upload-status="error"],[data-upload-status="failed"]') ||
+        node.querySelector?.('[aria-invalid="true"],[data-upload-status="error"],[data-upload-status="failed"]')) return "failed";
+    if (node.matches?.('[aria-busy="true"],[data-upload-status="uploading"],[data-upload-status="pending"]') ||
+        node.querySelector?.('[aria-busy="true"],[data-upload-status="uploading"],[data-upload-status="pending"]')) return "pending";
+    return "displayed";
+  }
+
   function observeGeneratedAttachment(task, files, baseline) {
     return new Promise(function (resolve) {
-      var observer, timer, names = files.map(function (file) { return file.name; });
+      var observer, timer, finished = false, latest = "unconfirmed";
+      var names = files.map(function (file) { return file.name; });
       var root = task.target.root;
+      var previous = new Set(baseline.map(function (entry) { return entry.node; }));
       function finish(value) {
+        if (finished) return;
+        finished = true;
         if (observer) observer.disconnect();
         clearTimeout(timer);
+        if (task.cancelReceipt === cancel) task.cancelReceipt = null;
         resolve(value);
       }
+      function cancel() { finish("canceled"); }
       function check() {
-        if (!startedFromSameScope(task)) return finish(false);
-        var chips = snapshotChipBaseline(root);
-        // Require distinct chip nodes that were not present before delivery.
+        if (!startedFromSameScope(task)) return cancel();
         var distinct = new Set();
-        if (names.every(function (name) {
+        var statuses = [];
+        var chips = snapshotChipBaseline(root);
+        for (var i = 0; i < names.length; ++i) {
+          var name = names[i];
           var match = chips.find(function (candidate) {
-            return !distinct.has(candidate.node) && candidate.names.has(name) &&
-              !baseline.some(function (before) { return before.node === candidate.node; });
+            return !previous.has(candidate.node) && !distinct.has(candidate.node) && candidate.names.has(name);
           });
-          if (match) distinct.add(match.node);
-          return !!match;
-        })) finish(true);
+          if (match) { distinct.add(match.node); statuses.push(chipUploadState(match.node)); }
+        }
+        if (statuses.includes("failed")) return finish("failed");
+        if (statuses.includes("pending")) latest = "pending";
+        else if (distinct.size === names.length) return finish("displayed");
+        else latest = distinct.size ? "partial" : "unconfirmed";
       }
-      if (typeof MutationObserver !== "function") return finish(false);
-      observer = new MutationObserver(check);
+      if (typeof MutationObserver !== "function") return finish("unconfirmed");
+      task.cancelReceipt = cancel;
       try {
+        observer = new MutationObserver(check);
         observer.observe(root, {childList: true, subtree: true, characterData: true,
-          attributes: true, attributeFilter: ["data-file-name", "data-filename", "title", "aria-label", "data-testid", "hidden"]});
-        timer = setTimeout(function () { finish(false); }, 1200);
+          attributes: true, attributeFilter: ["data-file-name", "data-filename", "title", "aria-label", "data-testid",
+            "hidden", "aria-hidden", "aria-busy", "aria-invalid", "data-upload-status"]});
+        timer = setTimeout(function () { finish(latest); }, 1200);
         check();
-      } catch (_) { finish(false); }
+      } catch (_) { finish("unconfirmed"); }
     });
+  }
+
+  function reportAttachmentReceipt(task, receipt, recoverable, otherOriginals) {
+    if (receipt === "canceled" || !startedFromSameScope(task)) return;
+    if (receipt === "displayed") {
+      showStatus("현재 작성창에서 첨부 표시를 확인했습니다. 서버 처리 완료는 확인할 수 없습니다.", "ok", false, task.target);
+      return;
+    }
+    var message = receipt === "failed" ? "현재 작성창에 첨부 오류가 표시됐습니다. 자동 재첨부하지 않습니다." :
+      receipt === "pending" ? "첨부가 대기 중입니다. 작성창에서 결과를 확인해 주세요." :
+      receipt === "partial" ? "첨부 일부만 표시됩니다. 중복되지 않도록 목록을 확인해 주세요." :
+      "첨부 표시를 확인하지 못했습니다. 목록을 먼저 확인해 주세요.";
+    if (recoverable) offerLocalSave(task, recoverable, message, otherOriginals);
+    else showStatus(message, receipt === "pending" ? "info" : "error", false, task.target);
   }
 
   function offerLocalSave(task, file, message, otherOriginals) {
@@ -1034,29 +1116,23 @@
 
   function fileDelivery(task, groups) {
     groups = groups.filter(function (group) { return group.files.length > 0; });
-    if (!groups.length) return Promise.resolve();
+    if (!groups.length) return Promise.resolve("unconfirmed");
     var operation = deliveryQueue.catch(function () {}).then(async function () {
-      var plannedInputs = validateUploadPlan(task, groups);
-      // If the app exposes only one general input, select once instead of
-      // overwriting the same control for different MIME groups.
-      if (groups.length > 1 && plannedInputs.every(function (input) { return input === plannedInputs[0]; })) {
-        var batch = [{stage: "combined-upload", kind: "file", files: groups.flatMap(function (group) { return group.files; })}];
-        try {
-          var compatible = validateUploadPlan(task, batch)[0];
-          if (compatible === plannedInputs[0]) { groups = batch; plannedInputs = [compatible]; }
-        } catch (_) {
-          // Keep previously supported separate deliveries only if the native
-          // input actually consumes and clears each selection.
-        }
-      }
-      for (var i = 0; i < groups.length; i++) {
-        // Recheck the remaining capacity, actual owner, and FileList after each
-        // async boundary. Some native inputs retain data after change.
-        var input = validateUploadPlan(task, groups.slice(i))[0];
-        if (input !== plannedInputs[i]) throw stageError(groups[i].stage, "UPLOAD_INPUT_CHANGED");
-        injectFiles(input, groups[i].files);
-        await yieldAfterFileSelection();
-      }
+      // No live multi-input adapter is verified. Never risk a partly delivered
+      // native batch by trying several separate app handlers.
+      if (groups.length !== 1) throw stageError("upload", "MULTIPLE_UPLOAD_INPUTS_UNVERIFIED");
+      var group = groups[0];
+      var input = validateUploadPlan(task, groups)[0];
+      var reserved = group.kind === "image" ? task.nativeImageInput : task.uploadInput;
+      if (reserved && input !== reserved) throw stageError(group.stage, "UPLOAD_INPUT_CHANGED");
+      if (task.dispatched) throw stageError(group.stage, "ALREADY_DISPATCHED");
+      var baseline = task.confirmDisplay ? snapshotChipBaseline(task.target.root) : [];
+      task.dispatched = true;
+      injectFiles(input, group.files);
+      // Retain serialization for native consumers that inspect FileList on a
+      // later turn. Waiting is not confirmation of attachment or acceptance.
+      await yieldAfterFileSelection();
+      return task.confirmDisplay ? observeGeneratedAttachment(task, group.files, baseline) : "unconfirmed";
     });
     deliveryQueue = operation;
     return operation;
@@ -1070,6 +1146,7 @@
     var stage = "classify";
     var zipStatus = 0;
     var zipFile = null;
+    var nativeOriginals = [];
     try {
       taskComposer(task, stage);
       var plan = await planInputFiles(files, function () {
@@ -1080,9 +1157,8 @@
       }, task.splitMode);
       taskComposer(task, stage);
 
-      var combined = task.target.surface === "dots" && files.length > 1
-        ? plan.classified.filter(function (item) { return item.mode === "native"; }).map(function (item) { return item.file; })
-        : null;
+      nativeOriginals = plan.nativeFiles;
+      var combined = nativeOriginals.slice();
 
       if (plan.zipFiles.length) {
         stage = "read";
@@ -1104,22 +1180,16 @@
             (otherOriginals.length ? "과 나머지 원본 " + otherOriginals.length + "개를" : "을") + " 저장할 수 있습니다.", otherOriginals);
           return;
         }
-        if (combined) combined.push(zipFile);
+        combined.push(zipFile);
       }
       stage = "upload";
-      var groups = combined
-        ? [{stage: "combined-upload", kind: "file", files: combined}]
-        : [{stage: "native-image", kind: "image", files: plan.nativeImages},
-           {stage: "native-file", kind: "file", files: plan.nativeOtherFiles},
-           {stage: "upload", kind: "file", files: zipFile ? [zipFile] : []}];
-      var baseline = zipFile ? snapshotChipBaseline(task.target.root) : [];
-      await fileDelivery(task, groups);
-      if (zipFile && startedFromSameScope(task)) {
-        var seen = await observeGeneratedAttachment(task, [zipFile], baseline);
-        if (!startedFromSameScope(task)) return;
-        if (seen) showStatus("현재 작성창에서 ZIP 첨부 표시를 확인했습니다.", "ok", false, task.target);
-        else offerLocalSave(task, zipFile, "ZIP은 생성됐지만 첨부 표시는 확인되지 않았습니다. 첨부 목록을 먼저 확인해 주세요.");
-      }
+      // Keep the site's separate native image/markup route only for a pure
+      // native image batch. Mixed, converted and text batches use one general
+      // input; a gesture never invokes both handlers.
+      var kind = !zipFile && task.nativeImageInput && combined.every(isImageFile) ? "image" : "file";
+      var receipt = await fileDelivery(task, [{stage: "combined-upload", kind: kind, files: combined}]);
+      if (zipFile) reportAttachmentReceipt(task, receipt, zipFile, nativeOriginals);
+      else reportAttachmentReceipt(task, receipt, files[0], files.slice(1));
     } catch (error) {
       var failureStage = String(error && error.stage || stage || "unknown");
       if (failureStage === "target") {
@@ -1127,8 +1197,10 @@
         return;
       }
       console.warn("[ChatGPT Tweaks] file processing failed at", failureStage);
-      if (zipFile) offerLocalSave(task, zipFile, "ZIP은 생성됐지만 현재 작성창에 첨부하지 못했습니다.");
-      else if (startedFromSameScope(task)) showStatus("파일 처리에 실패했습니다. 원본을 다시 넣어 주세요.", "error", false, task.target);
+      if (zipFile) offerLocalSave(task, zipFile, "ZIP은 생성됐지만 현재 작성창에 첨부하지 못했습니다.", nativeOriginals);
+      else if (startedFromSameScope(task)) {
+        offerLocalSave(task, files[0], "파일 처리에 실패했습니다. 원본을 저장할 수 있습니다.", files.slice(1));
+      }
     }
   }
 
@@ -1144,7 +1216,7 @@
     if (!zipAutoEnabled()) return false;
 
     var root = composerRoot(composer);
-    if (!root || multipleOwnedEditors(root) || imageSourceBytes(files) > MAX_SOURCE_BYTES) return false;
+    if (!root || hasCompetingEditor(root, composer) || imageSourceBytes(files) > MAX_SOURCE_BYTES) return false;
     var possibleNativeImages = files.filter(function (file) {
       var type = normalizedImageType(file);
       return isImageFile(file) && (type === "image/png" || type === "image/jpeg") &&
@@ -1153,42 +1225,23 @@
     var nativeOtherFiles = files.filter(function (file) { return !isImageFile(file); });
     // Classification is asynchronous. Only intercept when every potential
     // delivery path has a compatible owned input; otherwise preserve native paste/drop.
-    var zipProbe = [{name: "clipboard.zip", type: "application/zip"}];
-    var combinedInput = null;
-    if (dotsAttachmentRoute() && files.length > 1) {
-      // Before suppressing native paste, require a single owned, empty,
-      // multi-file input supporting every possible output type.
-      // Limit attachments presented to ChatGPT, not original images grouped
-      // into one archive. A native-capable image can either stay native or
-      // make a ZIP entry, so it never increases the output beyond source count.
-      var possibleAttachmentCount = Math.min(files.length, possibleNativeImages.length + nativeOtherFiles.length + 1);
-      if (possibleAttachmentCount + chipsWithin(root).length > MAX_DOTS_ATTACHMENTS) return false;
-      // Worst-case zip + native names is used only for compatibility, not
-      // count: PNG/JPEG input can contribute either a native file or ZIP.
-      combinedInput = findUploadInput(root, zipProbe.concat(possibleNativeImages, nativeOtherFiles));
-      if (!combinedInput) return false;
-    }
-    var zipInput = findUploadInput(root, zipProbe);
-    var imageInput = possibleNativeImages.length ? findImageUploadInput(root, possibleNativeImages) : null;
-    var fileInput = nativeOtherFiles.length ? findUploadInput(root, nativeOtherFiles) : null;
-    if (!zipInput || (possibleNativeImages.length && !imageInput) ||
-        (nativeOtherFiles.length && !fileInput)) return false;
-
-    var task = { source: source, target: captureTaskTarget(composer), imageJob: true,
-      splitMode: splitLongImageZipEnabled(),
-      allowedInputs: new Set([zipInput, imageInput, fileInput, combinedInput].filter(Boolean)) };
-    if (!attachmentSurfaceAllowed(task.target.surface)) return false;
-    if (task.target.surface === "dots" && chipsWithin(root).length >= MAX_DOTS_ATTACHMENTS) return false;
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (source === "drop") clearNativeDropUi(event.target);
-
-    pendingAttachmentTasks += 1;
-    imageTaskQueue = imageTaskQueue.catch(function () {}).then(function () {
+    var zipProbe = {name: "clipboard.zip", type: "application/zip"};
+    // Some PNG/JPEG files may become ZIP entries. Check all possible output
+    // MIME values, but use the worst *possible output count*, not the sum of
+    // mutually exclusive outputs. One or many archived sources consume one slot.
+    var possibleCount = Math.min(files.length, possibleNativeImages.length + nativeOtherFiles.length + 1);
+    if (possibleCount + chipsWithin(root).length > MAX_BATCH_ATTACHMENTS) return false;
+    var input = findUploadInput(root, [zipProbe].concat(possibleNativeImages, nativeOtherFiles), possibleCount);
+    if (!input) return false;
+    var nativeImageInput = possibleNativeImages.length === files.length
+      ? findImageUploadInput(root, possibleNativeImages) : null;
+    var task = {source: source, target: captureTaskTarget(composer), imageJob: true,
+      userGesture: true, confirmDisplay: true, splitMode: splitLongImageZipEnabled(),
+      uploadInput: input, nativeImageInput: nativeImageInput,
+      allowedInputs: new Set(nativeImageInput ? [input, nativeImageInput] : [input])};
+    return enqueueAttachment(event, task, imageSourceBytes(files), function () {
       return processImageTask(task, files);
-    }).finally(function () { pendingAttachmentTasks -= 1; });
-    return true;
+    });
   }
 
   function processLongTextTask(task) {
@@ -1202,14 +1255,8 @@
           type: "text/plain;charset=utf-8",
           lastModified: task.createdAt
         });
-        var baseline = task.confirmDisplay ? snapshotChipBaseline(task.target.root) : [];
-        await deliverFileGroup(task, "txt-upload", "file", [textFile]);
-        if (task.confirmDisplay && startedFromSameScope(task)) {
-          var seen = await observeGeneratedAttachment(task, [textFile], baseline);
-          if (!startedFromSameScope(task)) return;
-          if (seen) showStatus("현재 작성창에서 TXT 첨부 표시를 확인했습니다.", "ok", false, task.target);
-          else offerLocalSave(task, textFile, "TXT는 생성됐지만 첨부 표시는 확인되지 않았습니다. 첨부 목록을 먼저 확인해 주세요.");
-        }
+        var receipt = await deliverFileGroup(task, "txt-upload", "file", [textFile]);
+        if (task.confirmDisplay) reportAttachmentReceipt(task, receipt, textFile);
       } catch (error) {
         if (error && error.stage === "target") {
           console.info("[ChatGPT Tweaks] text task canceled", error.message);
@@ -1227,54 +1274,49 @@
   function handleLongTextPaste(event, composer, text, threshold) {
     if (typeof DataTransfer !== "function" || typeof File !== "function" || !navigationTrackingAvailable ||
         pendingAttachmentTasks >= MAX_PENDING_TASKS) return false;
-    var count = textCharacterCount(text);
-    if (!threshold || count < threshold) return false;
+    if (!threshold || text.length > MAX_TEXT_BYTES || textCharacterCount(text) < threshold) return false;
+    var bytes = 0;
+    for (var character of text) {
+      var point = character.codePointAt(0);
+      bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      if (bytes > MAX_TEXT_BYTES) return false;
+    }
 
     var root = composerRoot(composer);
-    if (!root || multipleOwnedEditors(root)) return false;
+    if (!root || hasCompetingEditor(root, composer)) return false;
     var input = findUploadInput(root, [{name: "clipboard.txt", type: "text/plain"}]);
     if (!input) return false;
 
     var target = captureTaskTarget(composer);
     if (!attachmentSurfaceAllowed(target.surface)) return false;
-    if (target.surface === "dots" && chipsWithin(root).length >= MAX_DOTS_ATTACHMENTS) return false;
+    if (chipsWithin(root).length >= MAX_BATCH_ATTACHMENTS) return false;
 
-    var createdAt = Date.now();
     var task = {
-      target: target,
-      text: String(text),
-      count: count,
-      threshold: threshold,
-      createdAt: createdAt,
-      fileName: uniqueGeneratedName("txt"),
-      allowedInputs: new Set([input]),
+      target: target, text: text, createdAt: Date.now(), fileName: uniqueGeneratedName("txt"),
+      userGesture: true, uploadInput: input, allowedInputs: new Set([input]),
       confirmDisplay: typeof MutationObserver === "function" && typeof document.createElement === "function"
     };
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    pendingAttachmentTasks += 1;
-    textTaskQueue = textTaskQueue.catch(function () {}).then(function () {
-      return processLongTextTask(task);
-    }).finally(function () { pendingAttachmentTasks -= 1; });
-    return true;
+    return enqueueAttachment(event, task, bytes, function () { return processLongTextTask(task); });
   }
 
   function handlePaste(event) {
-    if (event.defaultPrevented || !attachmentSurfaceAllowed(currentSurfaceState().surface)) return;
+    var surface = currentSurfaceState().surface;
+    if (!trustedAttachmentGesture(event) || !attachmentSurfaceAllowed(surface) ||
+        !compatibleAttachmentMode(surface, readAttachmentSettings())) return;
     var composer = findComposer(event);
     if (!composer) return;
-
-    var files = clipboardFiles(event.clipboardData);
+    var data = event.clipboardData;
+    var files = clipboardFiles(data);
     if (files.length) {
+      // Preserve a native clipboard gesture that also carries real text/markup.
+      if (transferHasType(data, /^(text\/html|text\/rtf)$/i) || clipboardPlainText(data)) return;
       handleInputFiles(event, composer, files, "clipboard");
-      // A native file paste may also carry plain text. Do not replace it with TXT.
       return;
     }
-
+    if (transferHasType(data, /^(files|text\/html|text\/rtf)$/i)) return;
     var threshold = textAttachmentThreshold();
     if (!threshold) return;
-    var text = clipboardPlainText(event.clipboardData);
+    var text = clipboardPlainText(data);
     if (!text) return;
     handleLongTextPaste(event, composer, text, threshold);
   }
@@ -1282,9 +1324,8 @@
   function droppedFiles(data) {
     if (!data) return [];
     try {
-      return Array.from(data.files || []).filter(function (file) {
-        return file && typeof file.arrayBuffer === "function";
-      });
+      var files = Array.from(data.files || []);
+      return files.every(function (file) { return typeof file?.arrayBuffer === "function"; }) ? files : [];
     } catch (_) {
       return [];
     }
@@ -1318,14 +1359,17 @@
     return candidates.size === 1 ? [...candidates][0] : null;
   }
 
-  async function handleDrop(event) {
-    if (event.defaultPrevented || !attachmentSurfaceAllowed(currentSurfaceState().surface)) return;
+  function handleDrop(event) {
+    var surface = currentSurfaceState().surface;
+    if (!trustedAttachmentGesture(event) || !attachmentSurfaceAllowed(surface) ||
+        !compatibleAttachmentMode(surface, readAttachmentSettings()) || droppedDirectory(event.dataTransfer)) return;
+    if (clipboardPlainText(event.dataTransfer) || transferHasType(event.dataTransfer, /^(text\/html|text\/rtf)$/i)) return;
     var files = droppedFiles(event.dataTransfer);
     if (!files.length || !files.some(isImageFile)) return;
 
     var composer = findComposer(event) || composerFromDropTarget(event.target);
     if (!composer) return;
-    await handleInputFiles(event, composer, files, "drop");
+    handleInputFiles(event, composer, files, "drop");
   }
 
   function markComposerSubmitted(root) {
@@ -1333,6 +1377,7 @@
     composerEpochs.set(root, (composerEpochs.get(root) || 0) + 1);
     if (statusScope?.root === root) clearOwnedStatus(statusRevision);
     if (activeZipTargetCheck) activeZipTargetCheck();
+    attachmentTargetChecks.forEach(function (check) { check(); });
   }
 
   // Native submission can clear a draft even when the app reuses the same

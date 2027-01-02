@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -162,7 +163,7 @@ test("composer controls keep Z across ordinary, project and Work/Chat transition
     });
     await assertControlsAttached(project);
     assert.equal(await project.locator("#source-editor").getAttribute("data-cgpui-project-editor"),null);
-    await project.addScriptTag({content:fs.readFileSync(path.join(root,"src","content.js"),"utf8")});
+    await project.addScriptTag({content:syntheticAttachmentSource()});
     // Exercise real browser events on the synthetic project shell without a
     // ChatGPT account or network submission.
     const projectResult=await project.evaluate(async()=>{
@@ -254,7 +255,7 @@ test("composer controls keep Z across ordinary, project and Work/Chat transition
     await assertControlsAttached(nativeProject);
     assert.equal(await nativeProject.locator("form[data-chatgpt-composer][data-cgpui-project-composer='1']").count(),1);
     assert.equal(await nativeProject.locator("form[data-cgpui-project-composer='1'] input[type='file']").count(),4);
-    await nativeProject.addScriptTag({content:fs.readFileSync(path.join(root,"src","content.js"),"utf8")});
+    await nativeProject.addScriptTag({content:syntheticAttachmentSource()});
     const nativeResult=await nativeProject.evaluate(async()=>{
       const editor=document.querySelector("[data-cgpui-project-editor='1']");
       const form=editor.closest("form");

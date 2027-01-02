@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -22,7 +23,7 @@ test("browser: native screenshot, 25MiB webtoon ZIP, mixed routing and ZIP OFF",
       const filepath = path.join(ext, "src", name);
       fs.copyFileSync(path.join(root, "src", name), filepath);
       if (name === "content.js") {
-        fs.writeFileSync(filepath, 'document.documentElement.dataset.contentLoaded = "yes";\n' + fs.readFileSync(filepath, "utf8"));
+        fs.writeFileSync(filepath, 'document.documentElement.dataset.contentLoaded = "yes";\n' + syntheticAttachmentSource());
       }
     }
     fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify({

@@ -5,7 +5,7 @@
 
 긴 ChatGPT 대화에서 스크롤, 붙여넣기, 전송을 덜 번거롭게 하는 Chrome·Brave용 확장과 독립 Windows 보조 프로그램입니다. 웹 확장은 Windows 프로그램 없이 동작합니다.
 
-**[⬇️ v0.10.0 웹 ZIP 받기](https://github.com/NAEGYEIN/GPT-Tweaks/releases/download/v0.10.0/GPT-Tweaks-v0.10.0.zip)** · [Windows 도구 및 갱신 도구](https://github.com/NAEGYEIN/GPT-Tweaks/releases/tag/v0.10.0) · [MIT](LICENSE)
+**[공식 배포본](https://github.com/NAEGYEIN/GPT-Tweaks/releases/latest)** · [MIT](LICENSE)
 
 ## 뭐가 편해지나요?
 
@@ -17,6 +17,12 @@
 
 **⌨️ 줄만 바꾸려다가 보내 버렸을 때**  
 확장은 전송·줄바꿈 키에 개입하지 않습니다. 원하는 키는 ChatGPT 자체 설정에서 바꾸세요.
+
+## 0.11
+
+- 웹: 일반 GPT와 닷츠의 자동 첨부는 화면별 실험 옵션입니다. 기본값은 원래 첨부 동작을 유지합니다. 옵션을 켠 경우에도 파일이 들어갈 원래 작성창·첨부 입력이 확실할 때만 변환 결과를 한 번 전달합니다. 첨부 표시를 확인하지 못했거나 오류가 나면 확장이 자동으로 다시 첨부하거나 보내지 않습니다. 실제 Brave와 ChatGPT의 업로드 결과는 업데이트 후 확인이 필요합니다.
+- Windows: 공식 앱에 파일을 직접 끌어다 놓아 자동 변환하는 기능은 지원하지 않습니다. 받아쓰기 자동 표시는 아직 실제 앱에서 검증한 지원 조합이 없어 동작하지 않습니다. Windows 보조 도구가 마이크를 켜거나 메시지를 보내지 않습니다.
+- 새 갱신기는 두 부분 버전과 고정 웹 ZIP을 확인합니다. 이전 버전에서 올라올 때는 통합 ZIP의 새 갱신기를 한 번 사용하며, 이미 등록된 확장 경로와 설정을 보존합니다.
 
 ## 0.10.0
 
@@ -35,13 +41,18 @@
 
 ## 설치
 
-1. 위의 **v0.10.0 ZIP**을 내려받아 풉니다. GitHub의 자동 생성 `Source code` ZIP이 아니라 `GPT-Tweaks-v0.10.0.zip`을 받으세요.
-2. Chrome은 `chrome://extensions`, Brave는 `brave://extensions`에서 **개발자 모드**를 켭니다.
-3. **압축해제된 확장 프로그램을 로드**를 눌러 `manifest.json`이 있는 폴더를 고르고, ChatGPT 탭을 새로고침합니다.
+### 0.11 새 설치
 
-### Windows 보조 도구·웹 갱신
+1. 0.11 공식 릴리스의 **`GPT-Tweaks.zip`**을 풉니다. GitHub의 자동 생성 `Source code` ZIP은 설치 파일이 아닙니다.
+2. Chrome의 `chrome://extensions` 또는 Brave의 `brave://extensions`에서 **개발자 모드**를 켭니다.
+3. **압축해제된 확장 프로그램을 로드**를 눌러 새로 푼 `GPT-Tweaks/chatgpt-tweaks/` 폴더를 고릅니다. 설치되어 있다면 새로 로드하지 말고 아래 갱신 방법을 따르세요.
 
-Windows 보조 도구는 웹 ZIP과 별개입니다. 릴리스의 Windows ZIP을 풀고 그 안의 설명에 따라 실행하세요. 공식 앱에 내장된 확장이 아니며 마이크를 시작하거나 메시지를 보내지 않습니다. 기존 웹 설치를 갱신하려면 기존 업데이트 경로 또는 별도 갱신 도구의 설명을 따릅니다.
+### 기존 설치 갱신
+
+- 통합 ZIP을 기존 설치 폴더 밖에 풀고, 새 `Updater` 폴더의 설명을 따르세요. 기존 갱신기는 0.11을 인식하지 못합니다.
+- 웹 갱신기는 브라우저가 사용 중인 **기존** `chatgpt-tweaks` 폴더의 관리 파일만 교체합니다. 작업 후 브라우저 확장 페이지에서 기존 GPT Tweaks 항목의 새로고침 버튼을 누르세요. 기존 폴더의 이동이나 재등록은 필요하지 않습니다.
+- `Desktop`은 별도의 Windows 보조 도구입니다. 웹 갱신기가 변경하지 않습니다. 기존 도구를 알림 영역 메뉴의 **종료**로 완전히 닫고, 이전 실행 파일과 라이선스 폴더를 따로 보관한 후 동일한 폴더에 새 파일을 넣으세요. 설치 자동 시작 및 사용자 설정은 변경하지 않습니다.
+- 되돌리기: Windows 보조 도구를 **종료**한 뒤 보관한 이전 실행 파일과 라이선스 폴더를 같은 위치에 복원할 수 있습니다. 웹 갱신기는 중간 실패 시 검증된 백업으로 원복합니다. 성공 후 구버전으로 돌아가는 경우에는 아래 갱신기의 복구 범위를 먼저 확인하세요.
 
 ## 적용 범위
 
@@ -52,6 +63,6 @@ Windows 보조 도구는 웹 ZIP과 별개입니다. 릴리스의 Windows ZIP을
 
 ## 개발 · 라이선스
 
-Node.js에서 `npm run build`를 실행하면 `dist/extension`이 만들어집니다. 빌드에 `npm install`은 필요 없습니다. 검사는 `npm test`입니다.
+Node.js에서 `npm run build`를 실행하면 `dist/extension`이 만들어집니다. 빌드에 `npm install`은 필요 없습니다. 검사는 `npm test`입니다. Windows 실행 파일과 라이선스 고지를 별도 폴더에 준비한 뒤, `node scripts/build-release.cjs <Windows 배포 폴더> <아직 없는 출력 폴더>`를 실행하면 고정 이름의 통합 ZIP 및 웹 갱신용 ZIP이 로컬에 생성됩니다.
 
 [MIT](LICENSE). 함께 배포하는 fflate의 [MIT 라이선스와 저작권 표시](src/vendor-fflate-LICENSE.txt)는 별도로 유지합니다.

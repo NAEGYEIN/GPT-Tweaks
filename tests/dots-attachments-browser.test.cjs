@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -14,7 +15,8 @@ test('Dots and Chat resolve one native composer; attachment events never cross o
     // The network is fully stubbed. No user account, real files or upload.
     await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<main>'+editor('bodyEditor')+'</main><input id="foreign" type="file">'}));
     await page.goto('https://chatgpt.com/dots/local-fixture');
-    for (const file of ['tweaks.js','content.js']) await page.addScriptTag({path:path.join(__dirname,'../src',file)});
+    await page.addScriptTag({path:path.join(__dirname,'../src/tweaks.js')});
+    await page.addScriptTag({content:syntheticAttachmentSource()});
     const attach = page.locator('#cgpui-zip-mode-button');
     await attach.waitFor({timeout:4000});
     assert.equal(await page.locator('html').getAttribute('data-cgpui-surface'),'dots');

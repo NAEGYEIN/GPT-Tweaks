@@ -1,3 +1,4 @@
+const {syntheticAttachmentSource} = require("./fixtures/attachment-input.cjs");
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,7 +13,7 @@ test('isolated browser: long text and stale attachment targets', {
   const {chromium} = require('playwright');
   const browser = await chromium.launch({channel:'chromium', headless:true,
     ...(process.env.DOTS_NAV_CHROMIUM ? {executablePath:process.env.DOTS_NAV_CHROMIUM} : {}), args:['--no-sandbox']});
-  const source = fs.readFileSync(path.join(__dirname,'../src/content.js'),'utf8');
+  const source = syntheticAttachmentSource();
   try {
     for (const name of ['long-text','attachment-target-safety']) {
       await t.test(name, async () => {
